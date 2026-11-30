@@ -851,8 +851,12 @@ function renderRangePicker() {
   });
 }
 
-/** Days to load: the range plus enough earlier bars to warm Keltner up. */
-const WARMUP_DAYS = { '1h': 6, '4h': 20, '1d': 45, '1w': 220, '1mo': 900 };
+/** Days to load: the range plus enough earlier bars to warm Keltner up.
+ *  For D/W/M that also covers MIN_DAY_BARS plus Keltner's 20-bar warm-up. */
+const WARMUP_DAYS = { '1h': 6, '4h': 20, '1d': 80, '1w': 380, '1mo': 1600 };
+//: D/W/M charts show at least this many bars, however short the range, so a
+//: 5D range on the weekly chart still draws weeks instead of nothing.
+const MIN_DAY_BARS = 30;
 const loadDays = () => Math.min(25000, rangeDays + WARMUP_DAYS[barSize]);
 
 /** The bars drawn for a symbol: in range, at most MAX_DRAWN_BARS, newest. */
@@ -863,6 +867,7 @@ function visibleBars(symbol) {
   const cutoff = Date.now() / 1000 - rangeDays * 86400;
   let from = all.findIndex((b) => b[0] >= cutoff);
   if (from < 0) from = all.length;
+  if (isDayBars()) from = Math.min(from, Math.max(0, all.length - MIN_DAY_BARS));
   from = Math.max(from, all.length - MAX_DRAWN_BARS);
   return { all, from };
 }
@@ -1074,7 +1079,8 @@ function candleChart(symbol, data) {
   const bars = all.slice(from);
   if (bars.length < 2) {
     return '<div class="muted" style="padding:20px 0">'
-      + (data.bar_size !== barSize ? 'loading…' : 'Not enough cached data for this range yet.')
+      + (data.bar_size !== barSize ? 'loading…'
+        : 'No bars in this range yet. Pick a longer range or a smaller interval.')
       + '</div>';
   }
   const bands = showKeltner ? keltner(all).slice(from) : [];

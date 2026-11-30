@@ -50,16 +50,20 @@ else
     echo "    started (pid $(cat "$PIDFILE"))"
 fi
 
-TOKEN="$(./ensure-token)"
-PORT="$(grep -E '^API_PORT=.+' .env | head -1 | cut -d= -f2- || true)"
-PORT="${PORT:-8787}"
+# The URL comes from the port the dashboard actually bound, not from .env.
+if ! URL="$(./url)"; then
+    fail "dashboard is not serving. Last lines of $LOGFILE:"
+    tail -15 "$LOGFILE"
+    exit 1
+fi
+PORT="$(printf '%s' "$URL" | sed -E 's|^http://[^:]+:([0-9]+)/.*|\1|')"
 
 cat <<BANNER
 
 ${GREEN}Everything is up.${OFF} Log in to Schwab and IBKR from the dashboard's Logins panel.
 
-  Open:   ${YELLOW}http://localhost:${PORT}/${OFF}   ${DIM}(forward port ${PORT} in VS Code's PORTS panel)${OFF}
-  Token:  ${YELLOW}${TOKEN}${OFF}
+  Open:   ${YELLOW}${URL}${OFF}
+          ${DIM}(forward port ${PORT} in VS Code's PORTS panel)${OFF}
 
 ${DIM}  Schwab login needs port 8182 forwarded too.  Logs: tail -f ${LOGFILE}   Stop: ./stop${OFF}
 

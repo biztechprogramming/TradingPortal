@@ -44,5 +44,10 @@ if ! kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
     tail -15 "$LOGFILE"
     exit 1
 fi
+if ! URL="$(./url)"; then
+    echo "${RED}dashboard is not serving.${OFF} Last lines of $LOGFILE:"
+    tail -15 "$LOGFILE"
+    exit 1
+fi
 echo "${GREEN}dashboard restarted${OFF} (pid $(cat "$PIDFILE"))"
-echo "  ${YELLOW}$(./url)${OFF}"
+echo "  ${YELLOW}${URL}${OFF}"

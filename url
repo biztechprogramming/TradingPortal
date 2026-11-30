@@ -1,14 +1,81 @@
 #!/usr/bin/env bash
-# Print the dashboard URL with the API token embedded (?token=).
-# The page moves the token into sessionStorage and strips it from the address bar.
+# Print the URL the running dashboard is actually serving, with the API token
+# embedded (?token=). The page moves the token into sessionStorage and strips
+# it from the address bar.
+#
+# The port comes from the live process, not from .env, so a dashboard that is
+# down or was beaten to its port by something else shows up as an error here
+# instead of as a link that opens the wrong app.
+#
+#   ./url            wait up to 60s for the dashboard to start listening
+#   URL_WAIT=0 ./url check once
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE"
 ENV_FILE="${ENV_FILE:-.env}"
+PIDFILE="$HERE/var/state/dashboard.pid"
+WAIT="${URL_WAIT:-60}"
+
+err() { printf '%s\n' "$1" >&2; }
+
+# --- which process is the dashboard ------------------------------------------
+pid=""
+if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+    pid="$(cat "$PIDFILE")"
+else
+    pid="$(pgrep -f "trading.cli.*serve" | head -1 || true)"
+fi
+if [ -z "$pid" ]; then
+    err "Dashboard is not running. Start it with ./start"
+    exit 1
+fi
+
+# The pid and any children it spawned (./qqq may wrap the python process).
+pids() { echo "$pid"; pgrep -P "$pid" 2>/dev/null || true; }
+
+# --- which port it is listening on -------------------------------------------
+# The same process also opens the Schwab OAuth callback port (8182) during a
+# login, so prefer API_PORT if it is among them and never report the callback.
+WANT="$(grep -E '^API_PORT=.+' "$ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- || true)"
+WANT="${WANT:-8787}"
+CALLBACK="$(grep -E '^SCHWAB_CALLBACK_URL=.+' "$ENV_FILE" 2>/dev/null | head -1 \
+    | sed -E 's|.*:([0-9]+).*|\1|' || true)"
+CALLBACK="${CALLBACK:-8182}"
+
+listening_port() {
+    local p ports=""
+    for p in $(pids); do
+        ports+="$(ss -ltnpH 2>/dev/null | grep -E "pid=${p}," \
+            | awk '{print $4}' | sed -E 's/.*:([0-9]+)$/\1/')"$'\n'
+    done
+    ports="$(printf '%s' "$ports" | grep -vxE "|${CALLBACK}" | sort -nu || true)"
+    if printf '%s\n' "$ports" | grep -qx "$WANT"; then echo "$WANT"; return; fi
+    printf '%s\n' "$ports" | head -1
+}
+
+port=""
+for _ in $(seq 0 "$WAIT"); do
+    port="$(listening_port)"
+    [ -n "$port" ] && break
+    kill -0 "$pid" 2>/dev/null || break
+    [ "$WAIT" -gt 0 ] && sleep 1
+done
+
+if [ -z "$port" ]; then
+    want="$WANT"
+    if ! kill -0 "$pid" 2>/dev/null; then
+        err "Dashboard exited while starting. See var/state/dashboard.log"
+    else
+        err "Dashboard (pid $pid) is running but not listening on any port yet."
+    fi
+    if ss -ltnH "sport = :$want" 2>/dev/null | grep -q .; then
+        holder="$(docker ps --format '{{.Names}} {{.Ports}}' 2>/dev/null \
+            | grep -E "[:]${want}->" | awk '{print $1}' | head -1 || true)"
+        err "Port $want (API_PORT) is held by ${holder:-another process}. Set API_PORT to a free port in .env and ./restart"
+    fi
+    exit 1
+fi
 
 TOKEN="$(ENV_FILE="$ENV_FILE" ./ensure-token)"
-PORT="$(grep -E '^API_PORT=.+' "$ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- || true)"
-PORT="${PORT:-8787}"
-
-echo "http://localhost:${PORT}/?token=${TOKEN}"
+echo "http://localhost:${port}/?token=${TOKEN}"

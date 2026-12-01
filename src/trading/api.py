@@ -533,7 +533,7 @@ def create_app(
     schwab_login = SchwabLoginFlow(
         settings,
         on_success=lambda login: _reconnect_after_login(
-            "schwab", f"Schwab login {login!r} authorised."),
+            "schwab", f"Schwab login {login!r} authorized."),
     )
     ibkr_restart = IbkrGatewayRestart(
         settings,
@@ -623,7 +623,7 @@ def _live_login_status(status: dict[str, Any], brokers: dict[str, Any]) -> dict[
     """Correct a token's age-based status with what Schwab actually said.
 
     Days left only says the token is not *expired*. Schwab can still reject
-    it (re-authorised elsewhere, revoked), and two logins can turn out to
+    it (re-authorized elsewhere, revoked), and two logins can turn out to
     reach the same account. Either way the panel must not say OK.
     """
     if status.get("state") not in ("ok", "expiring", "unknown"):

@@ -13,20 +13,20 @@ docker compose run --rm app doctor
 
 ## The order matters
 
-Some values cannot be known until after you have authorised, so there is a
+Some values cannot be known until after you have authorized, so there is a
 sequence. Trying to fill in `.env` top to bottom in one sitting will stall.
 
 ```
 1. Generate what you own          -> API_TOKEN                (30 seconds)
 2. Register a Schwab app          -> APP_KEY / APP_SECRET     (days: approval)
-3. Authorise each Schwab login    -> token files              (5 min each)
+3. Authorize each Schwab login    -> token files              (5 min each)
 4. DISCOVER your account numbers  -> TRADING_ACCOUNTS         (after step 3)
 5. Start the IBKR gateway         -> IBKR_ACCOUNT_ID          (30 min)
 ```
 
 **Leave `TRADING_ACCOUNTS` empty until step 4.** You cannot sensibly fill it in
 before you have seen which accounts your logins actually expose. Stay in
-`dry_run` until it is set — an empty allowlist means every authorised account
+`dry_run` until it is set — an empty allowlist means every authorized account
 can trade.
 
 ---
@@ -88,7 +88,7 @@ only decide which token file is which.
 SCHWAB_LOGINS=personal,joint
 ```
 
-Then authorise each one:
+Then authorize each one:
 
 ```bash
 ./qqq schwab-login --login personal
@@ -138,7 +138,7 @@ TRADING_ACCOUNTS=1111,2222,3333
 ```
 
 Re-run `accounts` and confirm each shows the permission you intended. Anything
-authorised but absent from this list becomes READ-ONLY: fully visible on the
+authorized but absent from this list becomes READ-ONLY: fully visible on the
 dashboard, but every order path raises.
 
 ---

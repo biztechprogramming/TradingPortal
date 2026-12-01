@@ -63,7 +63,7 @@ services:
 
     volumes:
       # Schwab refresh tokens, NAV history, execution lock, command state.
-      # Losing this means re-authorising every login by hand.
+      # Losing this means re-authorizing every login by hand.
       - qqq-state:/app/var
 
     # Lets the container resolve a gateway running on the host. Harmless on

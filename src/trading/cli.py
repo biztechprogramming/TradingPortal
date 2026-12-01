@@ -323,7 +323,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         ) or ("default",)
 
     if has_key:
-        print(f"\n  {DIM}Authorisation state per login:{RESET}")
+        print(f"\n  {DIM}Authorization state per login:{RESET}")
         for login in logins:
             path = (
                 settings.schwab_token_path_for(login) if settings
@@ -367,13 +367,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     show("IBKR_CONID_QQQ", required=False,
          hint="optional pin; discover with cli accounts or secdef/search")
 
-    # --- 4. discovered after authorising ---------------------------------
-    print(f"\n{_colour('4. Discovered AFTER you authorise — not needed first', BLUE)}")
+    # --- 4. discovered after authorizing ---------------------------------
+    print(f"\n{_colour('4. Discovered AFTER you authorize — not needed first', BLUE)}")
     print(f"{DIM}  Leave TRADING_ACCOUNTS empty for the first run, then run\n"
           f"  `python -m trading.cli accounts` and copy the last 4 digits of\n"
           f"  each account you want to trade.{RESET}")
     show("TRADING_ACCOUNTS", required=False,
-         hint="EMPTY MEANS EVERY AUTHORISED ACCOUNT CAN TRADE",
+         hint="EMPTY MEANS EVERY AUTHORIZED ACCOUNT CAN TRADE",
          note="restricted to these accounts; all others are read-only")
 
     # --- verdict ---------------------------------------------------------
@@ -428,7 +428,7 @@ def cmd_accounts(args: argparse.Namespace) -> int:
               f"are shown but cannot trade.{RESET}")
     else:
         print(f"\n{_colour('No TRADING_ACCOUNTS allowlist set — every '
-                           'authorised account can trade.', YELLOW)}")
+                           'authorized account can trade.', YELLOW)}")
     service.close()
     return 0
 
@@ -639,7 +639,7 @@ def _await_redirect(
         return None
 
     if result.error:
-        print(_colour(f"\nSchwab did not grant authorisation: "
+        print(_colour(f"\nSchwab did not grant authorization: "
                       f"{result.error}", RED))
         return None
 
@@ -648,7 +648,7 @@ def _await_redirect(
 
 
 def cmd_schwab_login(args: argparse.Namespace) -> int:
-    """Interactive OAuth authorisation-code flow for the Schwab Trader API."""
+    """Interactive OAuth authorization-code flow for the Schwab Trader API."""
     from .logins import LoginError, exchange_schwab_code, schwab_auth_url
     from .oauth_listener import start_catcher
 
@@ -665,7 +665,7 @@ def cmd_schwab_login(args: argparse.Namespace) -> int:
         return 2
     token_path = settings.schwab_token_path_for(login)
 
-    print(f"\nAuthorising Schwab login: {_colour(login, YELLOW)}")
+    print(f"\nAuthorizing Schwab login: {_colour(login, YELLOW)}")
     print(f"Token file: {token_path}")
     if len(settings.schwab_logins) > 1:
         print(f"{DIM}Each Schwab user ID needs its own run of this command, "
@@ -674,7 +674,7 @@ def cmd_schwab_login(args: argparse.Namespace) -> int:
 
     auth_url = schwab_auth_url(settings)
 
-    # Schwab's authorisation codes expire about thirty seconds after you
+    # Schwab's authorization codes expire about thirty seconds after you
     # approve, so the copy-and-paste is a race the user often loses. Catch the
     # redirect locally when we can; fall back to the paste when we cannot.
     catcher = None
@@ -741,7 +741,7 @@ def cmd_schwab_login(args: argparse.Namespace) -> int:
         accounts = []
 
     if accounts:
-        print(f"\nAccounts authorised by the {login!r} login:")
+        print(f"\nAccounts authorized by the {login!r} login:")
         for account in accounts:
             tradable = settings.may_trade_account(account.display_id)
             mark = (_colour("tradable", GREEN) if tradable
@@ -817,7 +817,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     p_login = sub.add_parser(
-        "schwab-login", help="authorise one Schwab login for the Trader API"
+        "schwab-login", help="authorize one Schwab login for the Trader API"
     )
     p_login.add_argument(
         "--login", default=None,

@@ -151,7 +151,7 @@ def test_confirmation_token_is_bound_to_its_command(tmp_path):
     with pytest.raises(ConfirmationRequired) as exc:
         svc.execute(Command.GO_LONG)
 
-    # A LONG token must not authorise a SHORT.
+    # A LONG token must not authorize a SHORT.
     with pytest.raises(ConfirmationRequired):
         svc.execute(Command.GO_SHORT, confirm_token=exc.value.token)
 

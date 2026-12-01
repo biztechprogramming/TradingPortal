@@ -1,6 +1,6 @@
 """The local OAuth redirect catcher.
 
-The point of this component is that Schwab authorisation codes expire in about
+The point of this component is that Schwab authorization codes expire in about
 thirty seconds, so the tests care most about the two things that would silently
 push a user back over that limit: the trailing ``@`` (``%40``) surviving the
 round trip, and an unrelated browser request such as ``/favicon.ico`` not
@@ -90,7 +90,7 @@ def test_catcher_captures_the_code_over_https(tmp_path):
         encoded = REAL_CODE.replace("@", "%40")
         response = _fetch(f"https://127.0.0.1:{port}/?code={encoded}&session=abc")
         assert response.status_code == 200
-        assert b"Authorisation received" in response.content
+        assert b"Authorization received" in response.content
 
         waiter.join(10)
 
@@ -126,7 +126,7 @@ def test_favicon_does_not_end_the_wait(tmp_path):
         assert catcher.wait(0.5) is None
 
 
-def test_denied_authorisation_is_reported_not_silently_awaited(tmp_path):
+def test_denied_authorization_is_reported_not_silently_awaited(tmp_path):
     port = _free_port()
     catcher, why = start_catcher(f"https://127.0.0.1:{port}/", tmp_path)
     assert catcher is not None, why

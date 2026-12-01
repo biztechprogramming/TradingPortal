@@ -78,7 +78,7 @@ SELL  raw   = bid - offset                rounded DOWN to TICK_SIZE
 
 Two units for one boundary is deliberate. Ticks are what mean something on a
 given book; the bps figure is a price-proportional backstop, so a fat-fingered
-tick count on any symbol at any price still cannot authorise an unbounded
+tick count on any symbol at any price still cannot authorize an unbounded
 chase. **Whichever is tighter wins.**
 
 The spread term is what makes a single setting serve a penny-wide QQQ book and

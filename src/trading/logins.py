@@ -1,6 +1,6 @@
 """Broker logins driven from the dashboard rather than a terminal.
 
-Schwab: the same authorisation-code flow as ``cli schwab-login``, but the
+Schwab: the same authorization-code flow as ``cli schwab-login``, but the
 redirect catcher runs inside the server process. The dashboard opens Schwab's
 consent page in a new tab, the browser lands on the callback address, and the
 code is exchanged here. A pasted redirected URL is accepted as the fallback,
@@ -82,7 +82,7 @@ def schwab_auth_url(settings: Settings) -> str:
 
 
 def exchange_schwab_code(settings: Settings, login: str, code: str) -> Path:
-    """Trade an authorisation code for tokens and save them. Returns the path."""
+    """Trade an authorization code for tokens and save them. Returns the path."""
     from .brokers.schwab import _TokenStore
 
     basic = base64.b64encode(
@@ -133,7 +133,7 @@ def exchange_schwab_code(settings: Settings, login: str, code: str) -> Path:
         "obtained_at": time.time(),
         "login": login,
     })
-    log.info("Schwab login %r authorised; token saved to %s", login, token_path)
+    log.info("Schwab login %r authorized; token saved to %s", login, token_path)
     return token_path
 
 
@@ -304,7 +304,7 @@ class SchwabLoginFlow:
                       message="Timed out waiting for Schwab. Log in again.")
         elif result.error:
             self._set(generation, state="failed", login=login,
-                      message=f"Schwab did not grant authorisation: {result.error}")
+                      message=f"Schwab did not grant authorization: {result.error}")
         else:
             self._finish(login, result.code, generation)
 
@@ -322,7 +322,7 @@ class SchwabLoginFlow:
             return
         note = self._on_success(login)
         self._set(generation, state="done", login=login,
-                  message=note or f"Schwab login {login!r} authorised.")
+                  message=note or f"Schwab login {login!r} authorized.")
 
     def _set(self, generation: int, **state: Any) -> None:
         with self._lock:

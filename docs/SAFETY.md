@@ -65,7 +65,7 @@ software.
   performance, and their cash counts toward combined totals.
 - The orchestrator dispatches commands only to tradable accounts, so a
   read-only account can never appear as a failure in a command result either.
-- An empty allowlist means *every* authorised account can trade. `cli accounts`
+- An empty allowlist means *every* authorized account can trade. `cli accounts`
   prints the permission for each account; check it before enabling live
   trading.
 - Two accounts resolving to the same internal name is a hard error rather than
@@ -245,7 +245,7 @@ immediately before execution, because they deploy essentially the whole
 account:
 
 - The first request returns **409** with a single-use token and an expiry.
-- The token is bound to its command (a LONG token cannot authorise a SHORT),
+- The token is bound to its command (a LONG token cannot authorize a SHORT),
   expires after `CONFIRMATION_TTL_SECONDS`, and is consumed on use.
 - The CLI prompts for the literal phrase `LIVE_CONFIRMATION_PHRASE`.
 - `REQUIRE_CONFIRMATION=false` removes the prompt **but no other check** —

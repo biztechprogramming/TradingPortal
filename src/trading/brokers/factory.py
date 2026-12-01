@@ -5,7 +5,7 @@ runtime flag an adapter could forget to check:
 
 * **Mode** — in dry-run the adapter is wrapped in :class:`ShadowBroker`, which
   has no code path to the live order endpoints.
-* **Account permission** — an authorised account that is not on
+* **Account permission** — an authorized account that is not on
   ``TRADING_ACCOUNTS`` is wrapped in :class:`ReadOnlyBroker`, whose order
   methods raise instead of delegating.
 
@@ -35,7 +35,7 @@ def _schwab_configured(settings: Settings) -> bool:
 
 
 def discover_accounts(broker_type: str, settings: Settings) -> list[tuple[str, Account]]:
-    """Find every authorised account, as ``(login_label, account)`` pairs."""
+    """Find every authorized account, as ``(login_label, account)`` pairs."""
     if broker_type == "schwab":
         from .schwab import discover_schwab_accounts
 
@@ -47,7 +47,7 @@ def discover_accounts(broker_type: str, settings: Settings) -> list[tuple[str, A
             except Exception as exc:
                 log.warning(
                     "Schwab login %r could not be enumerated: %s. "
-                    "Run `schwab-login --login %s` to authorise it.",
+                    "Run `schwab-login --login %s` to authorize it.",
                     login, exc, login,
                 )
         return found
@@ -118,7 +118,7 @@ def apply_mode(broker: Broker, settings: Settings) -> Broker:
 
 
 def apply_permissions(broker: Broker, settings: Settings, account: Account) -> Broker:
-    """Wrap accounts that are authorised for reading but not for trading."""
+    """Wrap accounts that are authorized for reading but not for trading."""
     # ``display_id`` is the masked number for Schwab and the id for IBKR;
     # both are what the allowlist is written against.
     identifier = account.display_id or account.account_id
@@ -128,7 +128,7 @@ def apply_permissions(broker: Broker, settings: Settings, account: Account) -> B
     if settings.may_trade_account(identifier):
         return broker
     log.info(
-        "%s: account %s is authorised but not on TRADING_ACCOUNTS — "
+        "%s: account %s is authorized but not on TRADING_ACCOUNTS — "
         "read-only", broker.name, account.display_id,
     )
     return ReadOnlyBroker(broker, settings)
@@ -141,7 +141,7 @@ def _block_shared_account(
     message = (
         f"Logins {names} both reach account {account.display_id}, so trading "
         "it is blocked: every order would be sent there twice. One of those "
-        "logins was authorised as the wrong person. Log in again in a private "
+        "logins was authorized as the wrong person. Log in again in a private "
         "browser window, signed in to Schwab as the right person."
     )
     log.error("%s", message)
@@ -186,7 +186,7 @@ def build_broker(name: str, settings: Settings) -> Broker:
 
 
 def build_brokers(settings: Settings) -> dict[str, Broker]:
-    """One instance per authorised account, across every enabled broker."""
+    """One instance per authorized account, across every enabled broker."""
     brokers: dict[str, Broker] = {}
 
     for broker_type in settings.brokers_enabled:
@@ -221,7 +221,7 @@ def build_brokers(settings: Settings) -> dict[str, Broker]:
             brokers[fallback.name] = fallback
             continue
 
-        # Two logins reaching one account means one was authorised as the
+        # Two logins reaching one account means one was authorized as the
         # wrong person. Trading it would send every order there twice.
         logins_by_account: dict[str, set[str]] = {}
         for login, account in pairs:

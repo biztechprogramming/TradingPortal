@@ -145,7 +145,7 @@ class TradingService:
         """Re-discover accounts and reconnect, e.g. after a fresh login.
 
         A broker that was down at startup is represented by a single fallback
-        instance, and a new Schwab authorisation may cover new accounts, so a
+        instance, and a new Schwab authorization may cover new accounts, so a
         reconnect alone is not enough. Held under the execution lock so the
         set of brokers never changes underneath a running command.
         """
@@ -1169,7 +1169,7 @@ class TradingService:
 
         key = command.value
         if limits:
-            # A token for one price can never authorise another.
+            # A token for one price can never authorize another.
             key += ":" + ",".join(f"{k}@{v:.4f}" for k, v in sorted(limits.items()))
         if self._needs_confirmation(command):
             if not confirm_token or not self.state.consume_confirmation(

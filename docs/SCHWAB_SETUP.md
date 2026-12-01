@@ -72,7 +72,7 @@ Regardless of what you tick, the Trader API has no ability to:
 
 - move money (ACH, wire, or transfers between accounts)
 - change account settings, beneficiaries, or linked banks
-- reach accounts you did not authorise
+- reach accounts you did not authorize
 
 So the worst case is unwanted **trading** in the accounts you tick — not
 withdrawal.
@@ -83,7 +83,7 @@ Since Schwab will not enforce anything finer, the software does:
 
 | Guard | Effect |
 |---|---|
-| `TRADING_ACCOUNTS` allowlist | authorised accounts outside it are wrapped so every order path raises |
+| `TRADING_ACCOUNTS` allowlist | authorized accounts outside it are wrapped so every order path raises |
 | Symbol allowlist | only QQQ and PSQ can ever be ordered |
 | Never short, never margin | `SELL_SHORT` is never emitted; margin buying power is ignored |
 | `MAX_ORDER_NOTIONAL_DOLLARS`, `MAX_SHARES_PER_ORDER` | per-order ceilings |
@@ -111,7 +111,7 @@ SCHWAB_CALLBACK_URL=https://127.0.0.1:8182/
 
 Your Schwab **user IDs** and your **accounts** are separate things. One
 developer app serves every login — the app key and secret belong to the app,
-not to a login. What differs per login is the OAuth authorisation and therefore
+not to a login. What differs per login is the OAuth authorization and therefore
 the refresh token.
 
 For three accounts spread across two logins:
@@ -124,10 +124,10 @@ SCHWAB_APP_SECRET=your-app-secret
 SCHWAB_LOGINS=personal,joint
 
 # Which accounts may TRADE. Last 4 digits or full numbers.
-# Leave empty and every authorised account can trade.
+# Leave empty and every authorized account can trade.
 TRADING_ACCOUNTS=1111,2222,3333
 
-# Authorised accounts outside the allowlist still appear, read-only.
+# Authorized accounts outside the allowlist still appear, read-only.
 SHOW_READONLY_ACCOUNTS=true
 ```
 
@@ -141,7 +141,7 @@ Each account becomes its own instance, named `schwab:<login>:<last4>`, so
 commands, results and audit records are always attributable to exactly one
 account, and each is sized from its own available cash.
 
-## 3. Authorise — once per login, then weekly
+## 3. Authorize — once per login, then weekly
 
 Run this **once per Schwab user ID**:
 
@@ -158,14 +158,14 @@ For each:
    chance to scope it — there is no read-only option, so any account you tick
    can be traded. Unticked accounts stay invisible to the app.
 3. Approve. The browser lands on `https://127.0.0.1:8182/?code=…`, which the
-   command is listening on, and shows "Authorisation received". Nothing to
+   command is listening on, and shows "Authorization received". Nothing to
    copy.
 
 The certificate is self-signed, so the browser warns the first time. Choose
 *Advanced* → *Proceed*; it is your own machine, and the certificate is reused
 from `var/state/` so the warning does not return.
 
-The command then prints the accounts that login authorised and marks each
+The command then prints the accounts that login authorized and marks each
 `tradable` or `read-only` per your `TRADING_ACCOUNTS` setting.
 
 ### If the redirect cannot be caught
@@ -174,7 +174,7 @@ Pass `--no-listener`, or let it fall back on its own (port in use, no
 `openssl`, browser on a different machine). You then copy the entire redirected
 URL out of the address bar and paste it at the prompt.
 
-Be quick about it. **Schwab's authorisation codes expire in roughly thirty
+Be quick about it. **Schwab's authorization codes expire in roughly thirty
 seconds**, timed from the moment you approve, and they work exactly once. A
 slow paste produces:
 
@@ -185,7 +185,7 @@ invalid_grant: "Authorization code is invalid, expired or revoked"
 which means only that the clock beat you — nothing is misconfigured. Log in to
 schwab.com *first* so the timed window holds nothing but the checkboxes and the
 Approve button, then paste without stopping to read. Every retry needs a fresh
-trip through the authorise URL; a redirect URL cannot be reused.
+trip through the authorize URL; a redirect URL cannot be reused.
 
 Tokens are written with mode `0600`.
 
@@ -202,7 +202,7 @@ you enable live trading.
 
 ### Adding an account later
 
-Schwab only shows accounts that existed at authorisation time. After opening a
+Schwab only shows accounts that existed at authorization time. After opening a
 new account, re-run `schwab-login` for that login and tick it. You may also
 need to renew the app's keys in the developer portal for it to appear.
 
@@ -287,7 +287,7 @@ you never handle those.
 | Symptom | Cause and fix |
 |---|---|
 | `invalid_client` on login | App is not yet **Ready For Use**, or key/secret mismatch. |
-| `invalid_grant` on login | The code expired (~30s) or was already used. Re-run and open the **new** authorise URL; an old redirect URL will never work. |
+| `invalid_grant` on login | The code expired (~30s) or was already used. Re-run and open the **new** authorize URL; an old redirect URL will never work. |
 | Browser warns about the certificate | Expected — it is self-signed, from `var/state/oauth_cert_*.pem`. Proceed once per browser. |
 | Token refresh 400 after a week | Expected — re-run `schwab-login --login <label>`. |
 | One login works, the other 401s | Two logins sharing a token file. Give each its own; the defaults already do. |
@@ -295,5 +295,5 @@ you never handle those.
 | An account shows READ-ONLY unexpectedly | It is not in `TRADING_ACCOUNTS`. Check `cli accounts`. |
 | Everything is tradable and you did not intend that | `TRADING_ACCOUNTS` is empty, which means "all". Set it. |
 | Callback URL mismatch | Must match the portal exactly, including `https` and the trailing slash. |
-| Empty positions on a funded account | Confirm the app was approved for **Trader API**, and that the right account was linked during authorisation. |
+| Empty positions on a funded account | Confirm the app was approved for **Trader API**, and that the right account was linked during authorization. |
 | `no quoteTime` errors | Market data entitlement issue on the app; check the app's approved products. |

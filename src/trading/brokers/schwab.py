@@ -19,7 +19,7 @@ Notes that shaped this implementation:
   * ``POST``/``PUT`` return an empty body. The new order id is in the
     ``Location`` response header.
   * Access tokens last ~30 minutes; refresh tokens last 7 days and cannot be
-    extended, so the operator must re-authorise weekly.
+    extended, so the operator must re-authorize weekly.
   * Order-mutating requests are rate limited per account (up to 120/min).
   * There is no paper-trading environment for individual Trader API
     accounts. This adapter therefore reports ``is_paper=False`` always, and
@@ -133,7 +133,7 @@ class _TokenStore:
             if not self.path.exists():
                 raise BrokerAuthError(
                     f"Schwab token file not found at {self.path}. Run "
-                    "`python -m trading.cli schwab-login` to authorise."
+                    "`python -m trading.cli schwab-login` to authorize."
                 )
             try:
                 self._data = json.loads(self.path.read_text())
@@ -163,8 +163,8 @@ SCHWAB_INDEXES = {"NDX", "SPX", "VIX", "RUT"}
 class SchwabBroker(Broker):
     """One Schwab *account*, reached through one Schwab *login*.
 
-    A single developer app can be authorised by several Schwab user IDs, and
-    each authorisation can expose several brokerage accounts. Every
+    A single developer app can be authorized by several Schwab user IDs, and
+    each authorization can expose several brokerage accounts. Every
     (login, account) pair gets its own instance so that commands, results and
     audit records are always attributable to exactly one account.
     """
@@ -786,7 +786,7 @@ class SchwabBroker(Broker):
 def discover_schwab_accounts(
     settings: Settings, login: str, client: httpx.Client | None = None
 ) -> list[Account]:
-    """List the accounts one Schwab login has authorised for this app.
+    """List the accounts one Schwab login has authorized for this app.
 
     Accounts the user did not tick during the consent flow simply do not
     appear here — that opt-in list is the only account-level permission

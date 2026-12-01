@@ -134,8 +134,8 @@ class Settings:
     schwab_token_path: Path = Path("var/state/schwab_token.json")
     schwab_account_number: str | None = None
     schwab_base_url: str = "https://api.schwabapi.com"
-    #: One Schwab *login* per label. A single developer app can be authorised
-    #: by several Schwab user IDs; each authorisation has its own refresh
+    #: One Schwab *login* per label. A single developer app can be authorized
+    #: by several Schwab user IDs; each authorization has its own refresh
     #: token and must have its own token file — sharing one makes each refresh
     #: invalidate the other.
     schwab_logins: tuple[str, ...] = ("default",)
@@ -162,10 +162,10 @@ class Settings:
 
     # --- account permissions ---------------------------------------------
     #: Accounts the trade commands may touch, by full number or last 4 digits.
-    #: Empty means "every authorised account". Anything discovered but not
+    #: Empty means "every authorized account". Anything discovered but not
     #: listed is still shown on the dashboard, wrapped so it cannot trade.
     trading_accounts: tuple[str, ...] = ()
-    #: Show authorised-but-not-tradable accounts read-only.
+    #: Show authorized-but-not-tradable accounts read-only.
     show_readonly_accounts: bool = True
 
     # --- sizing -----------------------------------------------------------
@@ -207,7 +207,7 @@ class Settings:
     limit_offset_ticks: dict[str, float] = field(default_factory=dict)
     #: Outer cap, kept as a percentage-of-price backstop. Whichever of this and
     #: the tick guard is *tighter* wins, so a mistyped tick count on a symbol
-    #: at any price still cannot authorise an unbounded chase.
+    #: at any price still cannot authorize an unbounded chase.
     buy_slippage_bps: float = 10.0
     sell_slippage_bps: float = 10.0
     max_slippage_bps: float = 50.0
@@ -339,7 +339,7 @@ class Settings:
         The tighter of the tick guard and the bps guard wins. Two units for one
         boundary is deliberate: ticks are the unit that actually means
         something on a given book, and bps is a price-proportional backstop so
-        a fat-fingered tick count cannot authorise an unbounded chase.
+        a fat-fingered tick count cannot authorize an unbounded chase.
         """
         bps_distance = abs(anchor_price) * self.max_slippage_bps / 10_000.0
         ticks = self.max_slippage_ticks_for(symbol)

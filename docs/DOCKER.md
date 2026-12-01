@@ -10,7 +10,7 @@ Dockerfile", and they are worth understanding before you start:
    container — each has a real trade-off.
 3. **State must persist.** The Schwab refresh token expires after 7 days and
    cannot be regenerated without a browser. Lose the volume, lose your
-   authorisation.
+   authorization.
 
 ---
 
@@ -55,7 +55,7 @@ and any `schwab_token*.json` out of the build context entirely, so a
 ### Back up the state volume
 
 Worth doing before any upgrade — it is the only copy of your Schwab
-authorisation and your measured NAV history.
+authorization and your measured NAV history.
 
 ```bash
 docker run --rm -v qqq-switch-state:/var -v "$PWD":/backup alpine \
@@ -71,7 +71,7 @@ docker run --rm -v qqq-switch-state:/var -v "$PWD":/backup alpine \
 
 ---
 
-## Schwab: authorising inside the container
+## Schwab: authorizing inside the container
 
 The flow is interactive, so it needs `-it`. Run it **once per login**:
 

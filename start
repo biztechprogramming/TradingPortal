@@ -3,7 +3,7 @@
 #
 # The app itself runs natively rather than in Docker, because the Schwab
 # refresh tokens live in ./var/state on the host. The container keeps its
-# state in a separate volume and has never been authorised.
+# state in a separate volume and has never been authorized.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

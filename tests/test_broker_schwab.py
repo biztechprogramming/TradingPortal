@@ -329,7 +329,7 @@ def test_replace_submits_only_the_unfilled_quantity(tmp_path):
 # --- transport-level failures -----------------------------------------------
 
 
-def test_unauthorised_raises_auth_error(tmp_path):
+def test_unauthorized_raises_auth_error(tmp_path):
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(401, json={"error": "expired"})
 

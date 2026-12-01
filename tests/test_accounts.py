@@ -171,7 +171,7 @@ def test_dry_run_still_shadows_every_account(tmp_path, discovered):
 
 
 def test_two_logins_on_one_account_block_trading_it(tmp_path, monkeypatch):
-    """A login authorised as the wrong person duplicates an account.
+    """A login authorized as the wrong person duplicates an account.
 
     Left tradable, every order goes to that account once per login.
     """
@@ -246,7 +246,7 @@ def _service(tmp_path, **overrides) -> TradingService:
     ]
     for broker in inner:
         broker.broker_type = "ibkr" if "ibkr" in broker.name else "schwab"
-    # The third Schwab account is authorised for reading but not for trading.
+    # The third Schwab account is authorized for reading but not for trading.
     brokers = inner[:2] + [ReadOnlyBroker(inner[2], s)] + inner[3:]
     return TradingService(s, brokers={b.name: b for b in brokers})
 

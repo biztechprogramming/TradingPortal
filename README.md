@@ -9,7 +9,7 @@ Three commands, executed independently against **Charles Schwab** and
 | **GO SHORT** | move the account into **PSQ** (the inverse ETF — never a short sale, never margin) |
 | **GO FLAT** | sell QQQ and/or PSQ, remain in cash |
 
-Every authorised account runs the command **independently, sized from its own
+Every authorized account runs the command **independently, sized from its own
 available cash** — including several Schwab accounts across several Schwab
 logins. A dashboard shows all holdings and time-weighted returns over 1, 2, 3
 and 6 months.
@@ -31,7 +31,7 @@ does instead.
 An account the app can see is an account it can trade. Schwab's only
 account-level control is the checkbox list shown during the OAuth consent flow.
 
-> **What this system does:** adds a `TRADING_ACCOUNTS` allowlist. Authorised
+> **What this system does:** adds a `TRADING_ACCOUNTS` allowlist. Authorized
 > accounts outside it are wrapped in a `ReadOnlyBroker` whose order methods
 > raise instead of delegating, so they appear on the dashboard with full
 > holdings and performance while no order path can reach them. Separate logins
@@ -190,7 +190,7 @@ docker-compose.yml   App + optional IBKR gateway profile + state volume
     schwab.py        SchwabBroker   (Trader API)
     ibkr.py          IBKRBroker     (Client Portal Web API)
     simulated.py     SimulatedBroker + ShadowBroker (dry-run)
-    readonly.py      ReadOnlyBroker — authorised to read, never to trade
+    readonly.py      ReadOnlyBroker — authorized to read, never to trade
     factory.py       One instance per account; applies mode + permission gates
 tests/               266 tests, all against mocked brokers
 docs/                Limit algorithm, safety, per-broker setup, shortcuts
@@ -231,7 +231,7 @@ Dashboard on `http://127.0.0.1:8787/`, published to loopback only. If that
 port is taken, set `API_PORT` in `.env` — it moves both the container's
 listener and the published port. State
 (tokens, NAV history, audit log) lives in the `qqq-switch-state` volume and
-survives rebuilds — losing it means re-authorising Schwab by hand.
+survives rebuilds — losing it means re-authorizing Schwab by hand.
 
 The container runs non-root with a read-only root filesystem, all capabilities
 dropped, and `TRADING_MODE=dry_run` baked in as the image default. The IBKR

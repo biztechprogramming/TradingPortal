@@ -1,6 +1,6 @@
 """Catch the Schwab OAuth redirect locally instead of copying it by hand.
 
-Schwab authorisation codes expire roughly thirty seconds after you approve the
+Schwab authorization codes expire roughly thirty seconds after you approve the
 consent screen. Selecting the redirected URL out of the address bar, switching
 windows and pasting it into a terminal frequently loses that race, and the
 failure is indistinguishable from a misconfiguration::
@@ -49,7 +49,7 @@ _CERT_DAYS = 3650
 
 _SUCCESS_PAGE = b"""<!doctype html>
 <meta charset="utf-8">
-<title>Authorised</title>
+<title>Authorized</title>
 <style>
   body { font: 16px/1.6 system-ui, sans-serif; background: #0f1115; color: #e6e6e6;
          display: grid; place-items: center; height: 100vh; margin: 0; }
@@ -59,14 +59,14 @@ _SUCCESS_PAGE = b"""<!doctype html>
   p { margin: 0; color: #9aa4b2; }
 </style>
 <div class="card">
-  <h1>Authorisation received</h1>
+  <h1>Authorization received</h1>
   <p>Return to your terminal. You can close this tab.</p>
 </div>
 """
 
 _DENIED_PAGE = b"""<!doctype html>
 <meta charset="utf-8">
-<title>Not authorised</title>
+<title>Not authorized</title>
 <style>
   body { font: 16px/1.6 system-ui, sans-serif; background: #0f1115; color: #e6e6e6;
          display: grid; place-items: center; height: 100vh; margin: 0; }
@@ -76,7 +76,7 @@ _DENIED_PAGE = b"""<!doctype html>
   p { margin: 0; color: #9aa4b2; }
 </style>
 <div class="card">
-  <h1>Authorisation was not granted</h1>
+  <h1>Authorization was not granted</h1>
   <p>Return to your terminal for the details.</p>
 </div>
 """

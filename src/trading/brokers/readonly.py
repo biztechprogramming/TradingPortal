@@ -2,7 +2,7 @@
 
 Schwab's API has no read-only scope: an account the app can see is an account
 the app can trade. This wrapper restores that separation in software. An
-account that is authorised but not on ``TRADING_ACCOUNTS`` is wrapped here, so
+account that is authorized but not on ``TRADING_ACCOUNTS`` is wrapped here, so
 it appears on the dashboard with full holdings while every order path raises.
 
 Like ``ShadowBroker``, the safety is structural — the mutating methods do not

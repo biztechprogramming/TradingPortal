@@ -118,7 +118,7 @@ def test_confirmation_is_bound_to_the_prices(tmp_path, extended):
     svc, _ = _svc(tmp_path, require_confirmation=True)
     with pytest.raises(ConfirmationRequired) as first:
         svc.execute(Command.GO_LONG, limit_prices={"QQQ": 500.04})
-    # The same token cannot authorise a different price.
+    # The same token cannot authorize a different price.
     with pytest.raises(ConfirmationRequired):
         svc.execute(Command.GO_LONG, limit_prices={"QQQ": 501.00},
                     confirm_token=first.value.token)

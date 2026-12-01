@@ -139,7 +139,7 @@ def test_warns_that_an_empty_allowlist_permits_everything(clean_env, capsys,
                                                           monkeypatch):
     monkeypatch.setenv("API_TOKEN", "x")
     _, out = run(capsys)
-    assert "EVERY AUTHORISED ACCOUNT CAN TRADE" in out
+    assert "EVERY AUTHORIZED ACCOUNT CAN TRADE" in out
 
 
 def test_dry_run_is_survivable_with_missing_config(clean_env, capsys):

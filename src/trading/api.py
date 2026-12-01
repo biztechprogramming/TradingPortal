@@ -33,7 +33,7 @@ from .errors import (
 )
 from .logins import IbkrGatewayRestart, LoginError, SchwabLoginFlow, gateway_container, ibeam_running, schwab_token_status
 from .models import Command
-from .order_actions import cancel_one_order, change_order_price
+from .order_actions import cancel_one_order, change_all_order_prices, change_order_price
 from .orchestrator import TradingService
 
 log = logging.getLogger("trading.api")
@@ -102,6 +102,11 @@ class OrderActionRequest(BaseModel):
     order_id: str = Field(..., description="The working order to act on")
     limit_price: float | None = Field(
         None, gt=0, description="New limit (change price only)")
+
+
+class ChangeAllRequest(BaseModel):
+    limit_prices: dict[str, float] = Field(
+        ..., description="Symbol -> new limit; every working order in it moves")
 
 
 class LadderOrderRequest(BaseModel):
@@ -495,6 +500,17 @@ def create_app(
                 status_code=400, content={"status": "ERROR", "detail": "limit_price is required"})
         return _order_action(change_order_price, payload.broker, payload.order_id,
                              payload.limit_price)
+
+    @app.post("/api/orders/price", dependencies=[Auth])
+    def change_all_prices(payload: ChangeAllRequest) -> JSONResponse:
+        """Re-price every working order, per symbol, in every tradable account."""
+        try:
+            body = change_all_order_prices(service, payload.limit_prices, source="dashboard")
+        except TradingError as exc:
+            return JSONResponse(
+                status_code=400, content={"status": "ERROR", "detail": str(exc)})
+        code = {"OK": 200, "PARTIAL": 207}.get(body["status"], 502)
+        return JSONResponse(status_code=code, content=body)
 
     @app.post("/api/acknowledge", dependencies=[Auth])
     def acknowledge(payload: AcknowledgeRequest) -> dict[str, Any]:

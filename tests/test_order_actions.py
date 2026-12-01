@@ -7,7 +7,7 @@ import pytest
 from trading.errors import LegCancelledOutside, OrderValidationError
 from trading.execution import ExecutionEngine, LegRequest
 from trading.models import Command, Side
-from trading.order_actions import cancel_one_order, change_order_price
+from trading.order_actions import cancel_one_order, change_all_order_prices, change_order_price
 from trading.orchestrator import TradingService
 from tests.conftest import make_broker, make_settings
 
@@ -85,3 +85,17 @@ def test_leg_reports_a_cancel_made_while_it_watches(tmp_path):
                      position_quantity=10, fixed_limit=510.00)
     with pytest.raises(LegCancelledOutside, match="cancelled from the dashboard"):
         _engine(svc, sleep).execute_leg(b, req)
+
+
+def test_change_all_reprices_every_working_order_in_every_account(tmp_path):
+    s = make_settings(tmp_path, health_check_interval_seconds=0)
+    a = make_broker(s, "a", cash=10_000.0, positions={"QQQ": 10})
+    b = make_broker(s, "b", cash=10_000.0, positions={"QQQ": 7})
+    svc = TradingService(s, brokers={"a": a, "b": b})
+    svc.execute(Command.GO_FLAT, limit_prices={"QQQ": 510.00})
+    out = change_all_order_prices(svc, {"QQQ": 505.0})
+    assert out["status"] == "OK" and not out["errors"]
+    assert len(out["changed"]) == 2
+    for br, qty in ((a, 10), (b, 7)):
+        working = [o for o in br._orders.values() if o.state.is_open]
+        assert [(o.limit_price, o.quantity) for o in working] == [(505.00, qty)]

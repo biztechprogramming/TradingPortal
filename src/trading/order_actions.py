@@ -117,3 +117,49 @@ def change_order_price(
         new_limit=price, order=new_order.to_dict(), reason="changed from the dashboard",
     )
     return {"status": "OK", "broker": broker.name, "order": new_order.to_dict()}
+
+
+def change_all_order_prices(
+    service: TradingService, limit_prices: dict[str, float], source: str = "api",
+) -> dict[str, Any]:
+    """Re-price every working order, in every tradable account, in one go.
+
+    ``limit_prices`` maps symbol -> new limit; every working order in that
+    symbol moves to it. Symbols left out are not touched. Each account and
+    each order is handled independently, so one failure does not stop the
+    rest; failures are reported per order.
+    """
+    wanted = {str(s).upper(): p for s, p in (limit_prices or {}).items()}
+    if not wanted:
+        raise OrderValidationError("no prices given")
+    for sym, price in wanted.items():
+        try:
+            if not float(price) > 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise OrderValidationError(f"{sym}: limit {price!r} is not a positive number")
+
+    changed: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for name, broker in service.tradable_brokers.items():
+        try:
+            if not broker.connected:
+                broker.connect()
+            orders = broker.get_open_orders_for(set(wanted))
+        except Exception as exc:
+            errors.append(f"{name}: could not list orders: {exc}")
+            continue
+        for order in orders:
+            sym = order.symbol.upper()
+            if sym not in wanted:
+                continue
+            try:
+                out = change_order_price(
+                    service, name, order.order_id, wanted[sym], source=source)
+            except Exception as exc:
+                errors.append(f"{name}: {order.side.value} {sym} {order.order_id}: {exc}")
+                continue
+            changed.append({"broker": name, **out["order"]})
+
+    status = "OK" if not errors else "PARTIAL" if changed else "ERROR"
+    return {"status": status, "changed": changed, "errors": errors}

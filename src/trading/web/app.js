@@ -1921,6 +1921,7 @@ $('spread-reset').addEventListener('click', () => {
 // --- cancel working orders ---------------------------------------------------
 
 let workingOrderCount = 0;
+let workingOrders = [];
 
 /** Working QQQ/PSQ orders in tradable accounts: exactly what the button cancels. */
 function renderCancelButton(status) {
@@ -1930,8 +1931,13 @@ function renderCancelButton(status) {
     .flatMap((b) => b.open_orders || [])
     .filter((o) => syms.has(o.symbol)
       && ['PENDING', 'WORKING', 'PARTIALLY_FILLED'].includes(o.state));
+  workingOrders = orders;
   workingOrderCount = orders.length;
   $('btn-cancel-orders').disabled = busy || workingOrderCount === 0;
+  $('btn-change-orders').disabled = workingOrderCount === 0;
+  $('btn-change-orders').textContent = workingOrderCount
+    ? `Change ${workingOrderCount} working order${workingOrderCount === 1 ? '' : 's'}`
+    : 'Change working orders';
   $('btn-cancel-orders').textContent = workingOrderCount
     ? `Cancel ${workingOrderCount} working order${workingOrderCount === 1 ? '' : 's'}`
     : 'Cancel working orders';
@@ -1965,6 +1971,46 @@ async function cancelWorkingOrders() {
 }
 
 $('btn-cancel-orders').addEventListener('click', cancelWorkingOrders);
+
+// One price per symbol, applied to every working order in it, in every
+// account. Like a single-order change, this works while a command runs.
+async function changeWorkingOrders() {
+  if (!workingOrders.length) return;
+  const bySym = new Map();
+  for (const o of workingOrders) {
+    const g = bySym.get(o.symbol)
+      || { sym: o.symbol, sides: new Set(), qty: 0, count: 0, limit: o.limit_price };
+    g.sides.add(o.side);
+    g.qty += o.quantity - (o.filled_quantity || 0);
+    g.count += 1;
+    bySym.set(o.symbol, g);
+  }
+  const groups = [...bySym.values()];
+  const legs = groups.map((g) => {
+    const side = [...g.sides].join(' & ');
+    return { sym: g.sym, side: g.sides.size === 1 ? [...g.sides][0] : 'BUY',
+      title: `${side} ${fmtNum(g.qty)} ${g.sym} — ${g.count} order${g.count === 1 ? '' : 's'}` };
+  });
+  const start = Object.fromEntries(groups.map((g) => [g.sym, g.limit]));
+  const prices = await pickPrices(
+    `Change ${workingOrders.length} working order${workingOrders.length === 1 ? '' : 's'}`,
+    'Every working order in each symbol, in every account, is replaced at the price you set '
+    + 'for the shares still unfilled.', legs, { start });
+  if (!prices) return;
+  const res = await api('/api/orders/price', {
+    method: 'POST', body: JSON.stringify({ limit_prices: prices }) });
+  const b = res.body || {};
+  const n = (b.changed || []).length;
+  if (res.status === 200) {
+    toast(`Changed ${n} order${n === 1 ? '' : 's'}: `
+      + Object.entries(prices).map(([s, p]) => `${s} @ ${fmtTick(p)}`).join(', '));
+  } else {
+    toast(`Changed ${n}; failed: ${(b.errors || []).join('; ') || b.detail || res.status}`,
+      { error: true, ms: 15000 });
+  }
+  refresh();
+}
+$('btn-change-orders').addEventListener('click', changeWorkingOrders);
 
 const COMMAND_BUTTONS = ['btn-long', 'btn-short', 'btn-flat'];
 
@@ -2326,43 +2372,28 @@ function runningAlert(status) {
   };
 }
 
-// --- one working order: change its price or cancel it ----------------------
-// Always available, even while a command runs: the command follows a price
-// change to the new order instead of losing track of it.
+// --- one working order: cancel it --------------------------------------
+// Always available, even while a command runs. Price changes go through
+// changeWorkingOrders, which moves every working order at once.
 
 async function orderAction(btn) {
-  const { act, broker, id, sym, side } = btn.dataset;
+  const { broker, id, sym, side } = btn.dataset;
   const qty = Number(btn.dataset.qty);
   const limit = Number(btn.dataset.limit);
   const what = `${side} ${fmtNum(qty)} ${sym} @ ${fmtTick(limit)} in ${broker}`;
-  let res;
-  if (act === 'cancel') {
-    if (!await askConfirm('Cancel this order?', `<p>${esc(what)}</p>
-        <p>Cancels this one order. Nothing else is touched.</p>`)) return;
-    res = await api('/api/order/cancel', {
-      method: 'POST', body: JSON.stringify({ broker, order_id: id }) });
-  } else {
-    const prices = await pickPrices(`Change price: ${side} ${sym}`,
-      `${esc(what)}. The order is replaced at the new price for the shares still unfilled.`,
-      [{ sym, side, title: `${side === 'BUY' ? 'Buy' : 'Sell'} ${fmtNum(qty)} ${sym}` }],
-      { start: { [sym]: limit } });
-    if (!prices) return;
-    res = await api('/api/order/price', {
-      method: 'POST',
-      body: JSON.stringify({ broker, order_id: id, limit_price: prices[sym] }) });
-  }
-  if (res.status === 200) {
-    toast(act === 'cancel' ? `Cancelled: ${what}`
-      : `${broker}: ${side} ${sym} now @ ${fmtTick(res.body.order?.limit_price)}`);
-  } else {
-    toast(`${act === 'cancel' ? 'Cancel' : 'Change'} failed: ${res.body?.detail || res.status}`,
-      { error: true, ms: 10000 });
-  }
+  if (!await askConfirm('Cancel this order?', `<p>${esc(what)}</p>
+      <p>Cancels this one order. Nothing else is touched.</p>`)) return;
+  const res = await api('/api/order/cancel', {
+    method: 'POST', body: JSON.stringify({ broker, order_id: id }) });
+  if (res.status === 200) toast(`Cancelled: ${what}`);
+  else toast(`Cancel failed: ${res.body?.detail || res.status}`, { error: true, ms: 10000 });
   refresh();
 }
 $('brokers').addEventListener('click', (e) => {
   const btn = e.target.closest('.order-act');
-  if (btn) orderAction(btn);
+  if (!btn) return;
+  if (btn.dataset.act === 'price') changeWorkingOrders();
+  else orderAction(btn);
 });
 
 async function sendCommand(command) {

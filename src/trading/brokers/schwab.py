@@ -118,6 +118,7 @@ STATUS_MAP: dict[str, OrderState] = {
 
 #: Schwab documents up to 120 order requests/min/account. We stay under it.
 MAX_REQUESTS_PER_MINUTE = 100
+_MUTATING_METHODS = frozenset({"POST", "PUT", "DELETE", "PATCH"})
 
 
 class _TokenStore:
@@ -263,7 +264,16 @@ class SchwabBroker(Broker):
 
     # --- HTTP -------------------------------------------------------------
 
-    def _throttle(self) -> None:
+    def _throttle(self, method: str) -> None:
+        """Pace order-mutating requests (Schwab's per-account order limit).
+
+        Reads (quotes, balances, positions, order status) are never held
+        here: a quote fetched for a trade must not wait behind the
+        dashboard's polling. Schwab answers 429 if reads ever overrun, and
+        ``_request`` retries those.
+        """
+        if method.upper() not in _MUTATING_METHODS:
+            return
         with self._rate_lock:
             now = time.monotonic()
             while self._req_times and now - self._req_times[0] > 60:
@@ -283,7 +293,7 @@ class SchwabBroker(Broker):
         json_body: dict | None = None,
         retries: int = 2,
     ) -> httpx.Response:
-        self._throttle()
+        self._throttle(method)
         headers = {"Authorization": f"Bearer {self._access_token()}"}
         if json_body is not None:
             headers["Content-Type"] = "application/json"

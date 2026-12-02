@@ -364,6 +364,23 @@ def test_post_timeouts_are_not_retried(tmp_path):
     assert calls["n"] == 1
 
 
+def test_reads_never_wait_on_the_order_rate_limit(tmp_path, monkeypatch):
+    """Dashboard polling used up the window and a GO_FLAT quote slept 23s."""
+    import trading.brokers.schwab as schwab_mod
+
+    broker = broker_with(lambda r: httpx.Response(200, json={}), tmp_path)
+    slept: list[float] = []
+    monkeypatch.setattr(schwab_mod.time, "sleep", lambda s: slept.append(s))
+    for _ in range(schwab_mod.MAX_REQUESTS_PER_MINUTE * 2):
+        broker._request("GET", "/marketdata/v1/quotes")
+    assert slept == []
+    for _ in range(schwab_mod.MAX_REQUESTS_PER_MINUTE):
+        broker._throttle("POST")
+    assert slept == []
+    broker._throttle("POST")            # the 101st order request is paced
+    assert len(slept) == 1
+
+
 def test_multiple_accounts_without_a_selection_is_refused(tmp_path):
     from trading.errors import ConfigError
 

@@ -796,8 +796,9 @@ const DAY_BARS = new Set(['1d', '1w', '1mo']);
 const isDayBars = () => DAY_BARS.has(barSize);
 //: Most candles drawn at once: every NDX trading day since 1985 fits.
 const MAX_DRAWN_BARS = 15000;
-//: Keltner channel: EMA of close, plus/minus a multiple of ATR.
-const KELTNER = { emaLength: 20, atrLength: 10, multiplier: 2 };
+//: Keltner channel, thinkorswim's KeltnerChannels defaults: SMA of close,
+//: plus/minus factor x simple average of true range, both over `length`.
+const KELTNER = { length: 20, factor: 1.5 };
 
 const stored = (key, fallback) => {
   try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; }
@@ -824,7 +825,7 @@ function renderRangePicker() {
     + RANGES.map((r) => button('range-btn', `data-days="${r.days}"`,
       r.days === rangeDays, r.label)).join('')
     + '<span class="range-sep"></span>'
-    + button('keltner-btn', 'title="Keltner channels: EMA 20 ± 2 × ATR 10"',
+    + button('keltner-btn', 'title="Keltner channels: SMA 20 ± 1.5 × ATR 20 (thinkorswim defaults)"',
       showKeltner, `Keltner ${showKeltner ? 'on' : 'off'}`);
   for (const btn of document.querySelectorAll('.range-btn')) {
     btn.addEventListener('click', (e) => {
@@ -874,25 +875,26 @@ function visibleBars(symbol) {
 
 /** {mid, upper, lower} per bar, null until there is enough history. */
 function keltner(bars) {
-  const { emaLength, atrLength, multiplier } = KELTNER;
+  const { length, factor } = KELTNER;
   const out = [];
-  const k = 2 / (emaLength + 1);
-  let ema = null;
-  let atr = null;
+  let closeSum = 0;
   let trSum = 0;
+  const trs = [];
   for (let i = 0; i < bars.length; i++) {
     const [, , h, l, c] = bars[i];
     const prevClose = i ? bars[i - 1][4] : c;
     const tr = Math.max(h - l, Math.abs(h - prevClose), Math.abs(l - prevClose));
-    ema = ema === null ? c : c * k + ema * (1 - k);
-    if (i < atrLength) {
-      trSum += tr;
-      if (i === atrLength - 1) atr = trSum / atrLength;
-    } else {
-      atr = (atr * (atrLength - 1) + tr) / atrLength;   // Wilder's smoothing
+    trs.push(tr);
+    closeSum += c;
+    trSum += tr;
+    if (i >= length) {
+      closeSum -= bars[i - length][4];
+      trSum -= trs[i - length];
     }
-    out.push(atr === null || i < emaLength - 1 ? null
-      : { mid: ema, upper: ema + multiplier * atr, lower: ema - multiplier * atr });
+    if (i < length - 1) { out.push(null); continue; }
+    const mid = closeSum / length;
+    const shift = factor * (trSum / length);
+    out.push({ mid, upper: mid + shift, lower: mid - shift });
   }
   return out;
 }
@@ -1213,7 +1215,7 @@ function candleChart(symbol, data) {
     <div class="chart-tip candle-tip" style="display:none"></div>
     <figcaption class="muted">${esc(stamp(first))} → ${esc(stamp(last))}
       · ${bars.length} × ${esc(data.bar_size || '1h')} bars${capped}
-      ${showKeltner ? `· <span class="keltner-key"></span> Keltner ${KELTNER.emaLength}, ${KELTNER.multiplier}×ATR ${KELTNER.atrLength}${kNow
+      ${showKeltner ? `· <span class="keltner-key"></span> Keltner SMA ${KELTNER.length} ± ${KELTNER.factor}×ATR ${KELTNER.length}${kNow
         ? ` now <span class="keltner-now">${kNow.upper.toFixed(2)} / ${kNow.mid.toFixed(2)} / ${kNow.lower.toFixed(2)}</span> (upper / mid / lower)` : ''}` : ''}
       ${sessionNote}</figcaption>
   </figure>`;

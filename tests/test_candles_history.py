@@ -19,14 +19,16 @@ def _bar(ts, o, h, l, c, v=10):
     return Bar(symbol="QQQ", ts=ts, open=o, high=h, low=l, close=c, volume=v)
 
 
-def test_4h_bars_align_to_the_eastern_clock():
+def test_4h_bars_align_to_midnight_central_like_thinkorswim():
     hours = [_bar(_ts(2026, 3, 2, h), 100 + h, 101 + h, 99 + h, 100.5 + h)
-             for h in range(4, 12)]
+             for h in range(4, 14)]
     out = aggregate(hours, 4)
-    assert [datetime.fromtimestamp(b.ts, ET).hour for b in out] == [4, 8]
-    first = out[0]
-    assert first.open == 104 and first.close == 107.5
-    assert first.high == 108 and first.low == 103 and first.volume == 40
+    # 04:00 ET pre-market falls in the 01:00 ET (midnight CT) bar.
+    assert [datetime.fromtimestamp(b.ts, ET).hour for b in out] == [1, 5, 9, 13]
+    first, second = out[0], out[1]
+    assert first.open == 104 and first.close == 104.5 and first.volume == 10
+    assert second.open == 105 and second.close == 108.5
+    assert second.high == 109 and second.low == 104 and second.volume == 40
 
 
 class _Ibkr:

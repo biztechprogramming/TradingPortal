@@ -137,6 +137,9 @@ MIGRATIONS: list[tuple[int, str]] = [
 
 HOUR = 3600
 ET = ZoneInfo("America/New_York")
+#: thinkorswim aggregates intraday bars from midnight Central, so its 4H
+#: bars start at 00/04/08/12/16/20 CT (01/05/09/13/17/21 ET). Ours match.
+CT = ZoneInfo("America/Chicago")
 
 #: Bar sizes built from a stored series rather than fetched:
 #: ``{size: (stored size, bucket)}``. A bucket is hours (int), ``"week"``
@@ -180,6 +183,7 @@ def _bucket_start(ts: float, bucket: int | str) -> int:
         return day_start(ts)
     if bucket == "month":
         return int(datetime(local.year, local.month, 1, tzinfo=ET).timestamp())
+    local = datetime.fromtimestamp(ts, CT)
     start = local.replace(hour=local.hour // bucket * bucket, minute=0,
                           second=0, microsecond=0)
     return int(start.timestamp())
@@ -188,10 +192,10 @@ def _bucket_start(ts: float, bucket: int | str) -> int:
 def aggregate(bars: Sequence[Bar], hours: int | str) -> list[Bar]:
     """Roll bars up into ``hours``-hour, weekly or monthly bars.
 
-    Buckets are aligned to the Eastern clock (04:00, 08:00, 12:00, 16:00,
-    20:00 for 4h), so a 4h bar never straddles two trading days and the
-    extended-hours session splits the way chart platforms show it. Weeks
-    start on Monday and months on the 1st, both at midnight Eastern.
+    Hour buckets count from midnight Central, as thinkorswim does, so 4h
+    bars start at 01:00, 05:00, 09:00, 13:00, 17:00 and 21:00 Eastern and
+    match its 4H chart bar for bar. Weeks start on Monday and months on the
+    1st, both at midnight Eastern.
     """
     out: list[Bar] = []
     key = None

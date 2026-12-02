@@ -40,6 +40,15 @@ FALLBACK_MAX_SLIPPAGE_TICKS = 25.0
 DEFAULT_MAX_SPREAD_TICKS: dict[str, float] = {"QQQ": 10.0, "PSQ": 3.0}
 FALLBACK_MAX_SPREAD_TICKS = 10.0
 
+#: How far, in ticks, a command may move a price you chose to get it filled.
+#: An unfilled order steps one tick (or straight to the touch, if the market
+#: has moved further) every ``CHASE_INTERVAL_SECONDS`` until it fills or
+#: reaches this distance from your price, then stays working there. Each
+#: symbol has its own; 0 places your price exactly and never moves it.
+#: Override with ``CHASE_MAX_TICKS_<SYMBOL>``.
+DEFAULT_CHASE_MAX_TICKS: dict[str, float] = {"QQQ": 10.0, "PSQ": 5.0}
+FALLBACK_CHASE_MAX_TICKS = 5.0
+
 #: Substrings that mark an environment variable as secret. Used by the
 #: redactor so a future variable named ``*_TOKEN`` is protected by default.
 SECRET_MARKERS = (
@@ -269,6 +278,11 @@ class Settings:
     order_poll_interval_seconds: float = 1.0
     reprice_interval_seconds: float = 5.0
     max_reprice_attempts: int = 5
+    #: Moving an unfilled chosen-limit order toward the market (see
+    #: ``DEFAULT_CHASE_MAX_TICKS``).
+    chase_interval_seconds: float = 2.0
+    chase_max_ticks: float = FALLBACK_CHASE_MAX_TICKS
+    chase_max_ticks_by_symbol: dict[str, float] = field(default_factory=dict)
     cancel_confirm_timeout_seconds: float = 15.0
     settlement_wait_seconds: float = 5.0
 
@@ -326,6 +340,12 @@ class Settings:
         if sym in self.max_slippage_ticks_by_symbol:
             return self.max_slippage_ticks_by_symbol[sym]
         return self.max_slippage_ticks
+
+    def chase_max_ticks_for(self, symbol: str) -> float:
+        sym = (symbol or "").upper()
+        if sym in self.chase_max_ticks_by_symbol:
+            return self.chase_max_ticks_by_symbol[sym]
+        return self.chase_max_ticks
 
     def max_spread_ticks_for(self, symbol: str) -> float:
         sym = (symbol or "").upper()
@@ -441,6 +461,10 @@ class Settings:
             "max_quote_age_seconds": self.max_quote_age_seconds,
             "order_fill_timeout_seconds": self.order_fill_timeout_seconds,
             "max_reprice_attempts": self.max_reprice_attempts,
+            "chase_interval_seconds": self.chase_interval_seconds,
+            "chase_max_ticks": {
+                sym: self.chase_max_ticks_for(sym) for sym in self.symbols
+            },
             "duplicate_command_window_seconds": self.duplicate_command_window_seconds,
             "market_hours_guard": self.market_hours_guard,
             "allow_outside_rth": self.allow_outside_rth,
@@ -655,6 +679,9 @@ def load_settings(env_file: str | os.PathLike[str] | None = ".env") -> Settings:
         order_poll_interval_seconds=_float("ORDER_POLL_INTERVAL_SECONDS", 1.0),
         reprice_interval_seconds=_float("REPRICE_INTERVAL_SECONDS", 1.0),
         max_reprice_attempts=_int("MAX_REPRICE_ATTEMPTS", 5),
+        chase_interval_seconds=_float("CHASE_INTERVAL_SECONDS", 2.0),
+        chase_max_ticks=_float("CHASE_MAX_TICKS", FALLBACK_CHASE_MAX_TICKS),
+        chase_max_ticks_by_symbol=_seeded("CHASE_MAX_TICKS", DEFAULT_CHASE_MAX_TICKS),
         cancel_confirm_timeout_seconds=_float("CANCEL_CONFIRM_TIMEOUT_SECONDS", 15.0),
         settlement_wait_seconds=_float("SETTLEMENT_WAIT_SECONDS", 5.0),
         duplicate_command_window_seconds=_float(
@@ -753,6 +780,8 @@ def validate_settings(s: Settings) -> None:
                 "working offset; the hard guard cannot be narrower than the "
                 "cushion it is meant to bound."
             )
+        if not 0 <= s.chase_max_ticks_for(sym) <= 100:
+            raise ConfigError(f"CHASE_MAX_TICKS_{sym} must be 0-100")
         if s.max_spread_ticks_for(sym) < 0:
             raise ConfigError(f"MAX_SPREAD_TICKS_{sym} must be >= 0")
         if s.max_slippage_ticks_for(sym) > 1000:
@@ -772,6 +801,8 @@ def validate_settings(s: Settings) -> None:
         )
     if s.order_poll_interval_seconds <= 0:
         raise ConfigError("ORDER_POLL_INTERVAL_SECONDS must be > 0")
+    if s.chase_interval_seconds <= 0:
+        raise ConfigError("CHASE_INTERVAL_SECONDS must be > 0")
     if s.max_reprice_attempts < 0:
         raise ConfigError("MAX_REPRICE_ATTEMPTS must be >= 0")
     if not s.brokers_enabled:

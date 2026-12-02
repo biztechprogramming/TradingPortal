@@ -30,7 +30,9 @@ from .errors import (
     TradingError,
 )
 from .models import Balances, Fill, Order, OrderState, Quote, Side
-from .pricing import PriceDecision, compute_limit_price, should_reprice, validate_quote
+from .pricing import (
+    PriceDecision, compute_limit_price, round_to_tick, should_reprice, validate_quote,
+)
 from .sizing import lot_floor
 from .validation import validate_order
 
@@ -48,8 +50,8 @@ class LegRequest:
     #: Position size available to sell, used by pre-submit validation.
     position_quantity: float | None = None
     balances: Balances | None = None
-    #: A limit the user chose. Placed exactly as given and never repriced;
-    #: if it has not filled by the fill timeout the remainder is cancelled.
+    #: A limit the user chose. Placed as given; if it does not fill it is
+    #: moved toward the market, at most ``CHASE_MAX_TICKS_<SYMBOL>`` from it.
     fixed_limit: float | None = None
 
 
@@ -62,6 +64,8 @@ class _LegState:
     order_ids: list[str] = field(default_factory=list)
     reprices: int = 0
     notes: list[str] = field(default_factory=list)
+    #: Chase steps skipped for want of a usable quote.
+    chase_misses: int = 0
 
     def record(self, order: Order) -> None:
         if not order.order_id:
@@ -157,6 +161,37 @@ def _was_cancelled_outside(broker_name: str, order_id: str) -> bool:
 QuoteFallback = Callable[[str, str], "tuple[str, Quote] | None"]
 
 
+class SharedQuotes:
+    """One quote per symbol for a whole command, shared by every account.
+
+    Every account prices from the same quote, and the broker is asked once
+    instead of once per account. A quote is reused for ``ttl`` seconds; the
+    first account to ask after that fetches a new one while the rest wait
+    for it rather than asking too.
+    """
+
+    def __init__(self, ttl: float = 1.0) -> None:
+        self.ttl = ttl
+        self._guard = threading.Lock()
+        self._locks: dict[str, threading.Lock] = {}
+        self._cache: dict[str, tuple[float, str, Quote]] = {}
+
+    def get(
+        self, symbol: str, fetch: Callable[[], Quote], source: str,
+    ) -> tuple[Quote, str | None]:
+        """``(quote, shared_from)``; ``shared_from`` is None when just fetched."""
+        sym = symbol.upper()
+        with self._guard:
+            lock = self._locks.setdefault(sym, threading.Lock())
+        with lock:
+            hit = self._cache.get(sym)
+            if hit is not None and time.monotonic() - hit[0] < self.ttl:
+                return hit[2], hit[1]
+            quote = fetch()
+            self._cache[sym] = (time.monotonic(), source, quote)
+            return quote, None
+
+
 class ExecutionEngine:
     """Executes one leg at a time against one broker."""
 
@@ -169,8 +204,10 @@ class ExecutionEngine:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         quote_fallback: QuoteFallback | None = None,
+        shared_quotes: SharedQuotes | None = None,
     ) -> None:
         self.settings = settings
+        self._shared = shared_quotes
         self.audit = audit_log
         self.command_id = command_id
         self._sleep = sleep
@@ -193,8 +230,35 @@ class ExecutionEngine:
 
         When this broker cannot price the symbol, a validated quote from
         another connected account is used instead, so a missing market-data
-        subscription does not leave a position stranded.
+        subscription does not leave a position stranded. Within a command
+        the quote is shared by every account (see :class:`SharedQuotes`).
         """
+        if self._shared is None:
+            return self._fetch_quote(broker, symbol, allow_wide=allow_wide)
+        quote, shared_from = self._shared.get(
+            symbol,
+            lambda: self._fetch_quote(broker, symbol, allow_wide=True),
+            broker.name,
+        )
+        try:
+            validate_quote(quote, self.settings)
+        except WideSpreadError as exc:
+            if not allow_wide:
+                self._log(A.QUOTE_REJECTED, broker.name, symbol=symbol,
+                          quote=quote.to_dict(), reason=str(exc),
+                          error_type=type(exc).__name__)
+                raise
+        except QuoteError:
+            # Aged out while shared: this account asks for its own.
+            return self._fetch_quote(broker, symbol, allow_wide=allow_wide)
+        if shared_from is not None:
+            self._log(A.QUOTE, broker.name, symbol=symbol,
+                      quote=quote.to_dict(), shared_from=shared_from)
+        return quote
+
+    def _fetch_quote(
+        self, broker: Broker, symbol: str, *, allow_wide: bool = False
+    ) -> Quote:
         try:
             return self._own_quote(broker, symbol, allow_wide=allow_wide)
         except QuoteError as exc:
@@ -255,15 +319,22 @@ class ExecutionEngine:
         return quote
 
     def cancel_conflicting_orders(
-        self, broker: Broker, symbols: set[str]
+        self, broker: Broker, symbols: set[str],
+        orders: list[Order] | None = None,
     ) -> list[str]:
         """Cancel every open order in our symbols and confirm each cancel.
 
         A working order we did not place can consume the cash we are about to
-        commit, so this runs before any sizing.
+        commit, so this runs before any sizing. ``orders`` are the open
+        orders just read, saving a second request for the same list.
         """
         cancelled: list[str] = []
-        for order in broker.get_open_orders_for(symbols):
+        if orders is None:
+            orders = broker.get_open_orders_for(symbols)
+        upper = {s.upper() for s in symbols}
+        for order in orders:
+            if order.symbol.upper() not in upper or not order.state.is_open:
+                continue
             self._log(
                 A.ORDER_CANCELLED,
                 broker.name,
@@ -311,7 +382,7 @@ class ExecutionEngine:
                 symbol=req.symbol, side=req.side, limit_price=fixed,
                 reference_price=anchor, anchor_price=anchor, slippage_bps=0.0,
                 guard_price=fixed, attempt=0, spread_bps=0.0, capped=False,
-                reason="limit chosen by user; not repriced",
+                reason="limit chosen by user; moved toward the market if unfilled",
             )
         else:
             decision = compute_limit_price(
@@ -349,6 +420,8 @@ class ExecutionEngine:
 
         deadline = self._clock() + self.settings.order_fill_timeout_seconds
         next_reprice = self._clock() + self.settings.reprice_interval_seconds
+        chasing = fixed is not None and self._can_chase(req.symbol)
+        next_chase = self._clock() + self.settings.chase_interval_seconds
         current_limit = decision.limit_price
         abort_error: TradingError | None = None
         last_filled = 0.0
@@ -395,6 +468,7 @@ class ExecutionEngine:
                     current_limit = replacement.limit_price
                     if fixed is not None:
                         fixed = replacement.limit_price
+                    chasing = False     # the price you set by hand stays
                     state.record(order)
                     continue
                 if _was_cancelled_outside(broker.name, order.order_id) or fixed:
@@ -437,6 +511,14 @@ class ExecutionEngine:
                 )
                 timed_out = True
                 break
+
+            if chasing and now >= next_chase:
+                next_chase = now + self.settings.chase_interval_seconds
+                step = self._chase_step(broker, req, state, order, current_limit)
+                if step is None:
+                    chasing = False
+                else:
+                    order, current_limit = step
 
             if (fixed is None and now >= next_reprice
                     and state.reprices < self.settings.max_reprice_attempts):
@@ -534,9 +616,11 @@ class ExecutionEngine:
     def place_resting_leg(self, broker: Broker, req: LegRequest) -> Fill:
         """Place a chosen-limit order and leave it working until it fills.
 
-        Not repriced and not cancelled. It is watched briefly so a broker
-        rejection is still reported as one; whatever has filled by then is
-        in the returned fill, and the rest keeps working at the broker.
+        Never cancelled. If it does not fill, it is moved toward the market
+        (see :meth:`_chase_step`) until it fills or reaches the furthest
+        price allowed from yours, and stays working there. A broker
+        rejection is still reported as one; whatever has filled by the time
+        this returns is in the fill, and the rest keeps working.
         """
         if req.fixed_limit is None:
             raise OrderValidationError("a resting order needs a chosen limit")
@@ -556,29 +640,123 @@ class ExecutionEngine:
         self._log(A.ORDER_SUBMITTED, broker.name, order=order.to_dict(),
                   resting=True, simulated=order.simulated)
 
-        deadline = self._clock() + self.REST_ACK_SECONDS
+        state = _LegState(requested=int(req.quantity))
+        state.record(order)
+        current = price
+        ack_deadline = self._clock() + self.REST_ACK_SECONDS
+        chasing = self._can_chase(req.symbol)
+        next_chase = self._clock() + self.settings.chase_interval_seconds
+        chase_deadline = self._clock() + self.settings.order_fill_timeout_seconds
         while True:
             order = broker.get_order_status(order.order_id)
+            state.record(order)
             if order.state is OrderState.REJECTED:
                 self._log(A.ORDER_REJECTED_EVT, broker.name, order=order.to_dict(),
                           message=order.status_message)
-                raise OrderRejected(
+                err = OrderRejected(
                     f"{broker.name}: {req.side.value} {req.symbol} rejected"
                     + (f": {order.status_message}" if order.status_message else ""))
-            if order.state.is_terminal or self._clock() >= deadline:
+                if state.filled > 0:
+                    err.fill = self._fill_from(req, state)  # type: ignore[attr-defined]
+                raise err
+            if order.state is OrderState.FILLED and state.remaining == 0:
+                break
+            if order.state in (OrderState.CANCELLED, OrderState.EXPIRED):
+                replacement = _take_replacement(broker.name, order.order_id, self._sleep)
+                if replacement is None:
+                    break           # cancelled from the dashboard or at the broker
+                order, current, chasing = replacement, replacement.limit_price, False
+                state.record(order)
+                continue
+            if order.state.is_terminal:
+                break
+            now = self._clock()
+            if chasing and now >= chase_deadline:
+                chasing = False
+            if chasing and now >= next_chase:
+                next_chase = now + self.settings.chase_interval_seconds
+                step = self._chase_step(broker, req, state, order, current)
+                if step is None:
+                    chasing = False
+                elif step[0] is not order:
+                    order, current = step
+                    continue
+            if not chasing and now >= ack_deadline:
                 break
             self._sleep(self.settings.order_poll_interval_seconds)
 
-        filled = float(order.filled_quantity or 0.0)
-        working = order.state.is_open
-        return Fill(
-            symbol=req.symbol, side=req.side,
-            requested_quantity=int(req.quantity), filled_quantity=filled,
-            average_price=round(float(order.average_fill_price or 0.0), 6),
-            order_ids=[order.order_id], complete=filled >= req.quantity,
-            notes=[f"working at ${price:,.2f} until it fills (not repriced)"]
-            if working else [],
+        fill = self._fill_from(req, state)
+        if order.state.is_open and not fill.complete:
+            moved = (f", moved from ${price:,.2f}" if abs(current - price) > 1e-9
+                     else "")
+            fill.notes.append(f"working at ${current:,.2f} until it fills{moved}")
+            fill.working_limit = current
+        return fill
+
+    # --- chasing a chosen price ---------------------------------------------
+
+    def _can_chase(self, symbol: str) -> bool:
+        return self.settings.chase_max_ticks_for(symbol) > 0
+
+    def _chase_step(
+        self, broker: Broker, req: LegRequest, state: _LegState,
+        order: Order, current: float,
+    ) -> tuple[Order, float] | None:
+        """Move an unfilled chosen-limit order one step toward a fill.
+
+        A sell drops a tick, or straight to the bid if the market has fallen
+        further; a buy rises the same way. Never past
+        ``CHASE_MAX_TICKS_<SYMBOL>`` ticks from the price you chose. Returns
+        ``(order, limit)`` after a move, or ``None`` when it can go no further.
+        """
+        if state.remaining <= 0 or req.fixed_limit is None:
+            return None
+        tick = self.settings.tick_size
+        reach = self.settings.chase_max_ticks_for(req.symbol) * tick
+        try:
+            quote = self.fresh_quote(broker, req.symbol, allow_wide=True)
+        except QuoteError as exc:
+            state.chase_misses += 1
+            if state.chase_misses >= 3:
+                state.notes.append(f"stopped moving the price: {exc}")
+                return None
+            return order, current      # try again next interval
+        if req.side is Side.SELL:
+            bound = round_to_tick(req.fixed_limit - reach, tick)
+            target = max(bound, min(current - tick, quote.bid))
+            target = round_to_tick(target, tick, "up")
+            if target > current - tick / 2:
+                return None
+        else:
+            bound = round_to_tick(req.fixed_limit + reach, tick)
+            target = min(bound, max(current + tick, quote.ask))
+            target = round_to_tick(target, tick, "down")
+            if target < current + tick / 2:
+                return None
+            if self._affordable_quantity(req, state, target) < state.remaining:
+                state.notes.append(
+                    f"stopped at ${current:,.2f}: a higher price no longer fits "
+                    "the cash budget")
+                return None
+        try:
+            new_order = broker.replace_order(order.order_id, target)
+        except TradingError as exc:
+            # Usually it filled in the meantime; the next status read says.
+            state.notes.append(f"could not move the price to ${target:,.2f}: {exc}")
+            return None
+        if str(new_order.order_id) != str(order.order_id):
+            try:   # catch any shares the old order filled before the replace
+                state.record(broker.get_order_status(order.order_id))
+            except Exception:
+                pass
+        state.reprices += 1
+        state.record(new_order)
+        self._log(
+            A.ORDER_REPLACED, broker.name, previous_order_id=order.order_id,
+            order=new_order.to_dict(), chase=True, from_limit=current,
+            new_limit=target, chosen_limit=req.fixed_limit, attempt=state.reprices,
         )
+        return new_order, target
 
     # --- repricing --------------------------------------------------------
 

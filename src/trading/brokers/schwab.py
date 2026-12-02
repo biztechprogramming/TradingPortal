@@ -42,6 +42,7 @@ from typing import Any
 
 import httpx
 
+from .. import priority
 from ..config import Settings
 from ..errors import (
     BrokerAuthError,
@@ -171,6 +172,9 @@ class SchwabBroker(Broker):
     """
 
     broker_type = "schwab"
+    #: httpx.Client is thread-safe, so a command reads positions, cash and
+    #: open orders at once instead of one after another.
+    parallel_reads = True
 
     def __init__(
         self,
@@ -293,6 +297,7 @@ class SchwabBroker(Broker):
         json_body: dict | None = None,
         retries: int = 2,
     ) -> httpx.Response:
+        priority.wait_turn()
         self._throttle(method)
         headers = {"Authorization": f"Bearer {self._access_token()}"}
         if json_body is not None:

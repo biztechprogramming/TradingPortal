@@ -39,6 +39,9 @@ class Broker(abc.ABC):
     #: instances share a type; each has its own ``name``.
     broker_type: str = "broker"
 
+    #: True when this adapter can serve several reads at the same time.
+    parallel_reads: bool = False
+
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._account: Account | None = None

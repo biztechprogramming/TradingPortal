@@ -43,6 +43,7 @@ from typing import Any
 
 import httpx
 
+from .. import priority
 from ..config import Settings
 from ..errors import (
     BrokerAuthError,
@@ -166,6 +167,7 @@ class IBKRBroker(Broker):
         json_body: Any = None,
         retries: int = 2,
     ) -> Any:
+        priority.wait_turn()
         last_exc: Exception | None = None
         reauthed = False
         for attempt in range(retries + 2):  # +1 slot for a post-reauth retry

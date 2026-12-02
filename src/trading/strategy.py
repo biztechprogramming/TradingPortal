@@ -9,22 +9,27 @@ from __future__ import annotations
 
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
 from . import audit as A
+from . import priority
 from .audit import AuditLog
 from .brokers.base import Broker
 from .config import Settings
 from .errors import (
     LegCancelledOutside, LegLeftWorking, OrderValidationError, TradingError,
 )
-from .execution import ExecutionEngine, LegRequest, QuoteFallback, leg_from_exception
+from .execution import (
+    ExecutionEngine, LegRequest, QuoteFallback, SharedQuotes, leg_from_exception,
+)
 from .models import (
     Balances,
     BrokerResult,
     BrokerSnapshot,
     Command,
     Fill,
+    Position,
     Side,
     exposure_from_positions,
 )
@@ -48,9 +53,11 @@ class Strategy:
         quote_fallback: QuoteFallback | None = None,
         limit_prices: dict[str, float] | None = None,
         require_limits: bool = False,
+        shared_quotes: SharedQuotes | None = None,
     ) -> None:
         self.settings = settings
-        #: Limits the user chose, by symbol. Placed as given, never repriced.
+        #: Limits the user chose, by symbol. Placed as given; an unfilled one
+        #: is moved toward the market, at most CHASE_MAX_TICKS_<SYMBOL> away.
         self.limit_prices = {k.upper(): v for k, v in (limit_prices or {}).items()}
         #: Extended hours: every leg of GO LONG/SHORT must use a chosen limit.
         self.require_limits = require_limits
@@ -59,7 +66,7 @@ class Strategy:
         self._sleep = sleep
         self.engine = ExecutionEngine(
             settings, audit_log, command_id, sleep=sleep, clock=clock,
-            quote_fallback=quote_fallback,
+            quote_fallback=quote_fallback, shared_quotes=shared_quotes,
         )
 
     # --- entry point ------------------------------------------------------
@@ -81,8 +88,12 @@ class Strategy:
             )
 
             cancelled = self.engine.cancel_conflicting_orders(
-                broker, set(self.settings.symbols)
+                broker, set(self.settings.symbols), orders=snapshot.open_orders,
             )
+            # The holdings just read are what gets sold, without asking the
+            # broker again. A cancelled order may have filled some shares
+            # before it went, so then they are read fresh.
+            positions = None if cancelled else snapshot.positions
             if cancelled:
                 result.warnings.append(
                     f"cancelled {len(cancelled)} conflicting open order(s): "
@@ -90,9 +101,9 @@ class Strategy:
                 )
 
             if command is Command.GO_FLAT:
-                self._go_flat(broker, result)
+                self._go_flat(broker, result, positions)
             else:
-                self._go_directional(broker, command, result)
+                self._go_directional(broker, command, result, positions)
 
             final = self.reconcile(broker, label="post-command")
             result.exposure_after = final.exposure
@@ -163,10 +174,24 @@ class Strategy:
     # --- reconciliation ---------------------------------------------------
 
     def reconcile(self, broker: Broker, label: str = "pre-command") -> BrokerSnapshot:
-        """Read live broker state. Never trust what the last command did."""
-        positions = broker.get_positions()
-        balances = broker.get_available_cash()
-        open_orders = broker.get_open_orders_for(set(self.settings.symbols))
+        """Read live broker state. Never trust what the last command did.
+
+        Where the adapter allows it the three reads go out together, which
+        is most of the time between pressing a button and the order.
+        """
+        symbols = set(self.settings.symbols)
+        if broker.parallel_reads:
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                f_pos = pool.submit(priority.carry(broker.get_positions))
+                f_bal = pool.submit(priority.carry(broker.get_available_cash))
+                f_ord = pool.submit(
+                    priority.carry(broker.get_open_orders_for), symbols)
+                positions, balances = f_pos.result(), f_bal.result()
+                open_orders = f_ord.result()
+        else:
+            positions = broker.get_positions()
+            balances = broker.get_available_cash()
+            open_orders = broker.get_open_orders_for(symbols)
         exposure = exposure_from_positions(
             positions, self.settings.long_symbol, self.settings.short_symbol
         )
@@ -194,14 +219,30 @@ class Strategy:
 
     # --- GO FLAT ----------------------------------------------------------
 
-    def _go_flat(self, broker: Broker, result: BrokerResult) -> None:
+    @staticmethod
+    def _position(
+        broker: Broker, symbol: str, positions: list[Position] | None,
+    ) -> Position | None:
+        """``symbol``'s holding from ``positions`` if given, else the broker."""
+        if positions is None:
+            return broker.get_position(symbol)
+        for p in positions:
+            if p.symbol.upper() == symbol.upper():
+                return p
+        return None
+
+    def _go_flat(
+        self, broker: Broker, result: BrokerResult,
+        positions: list[Position] | None = None,
+    ) -> None:
         """Sell everything we hold in either symbol. Buy nothing."""
         if self.require_limits:
             # Refuse before selling anything, so a missing price never leaves
             # one symbol sold and the other still held.
             missing = [
                 sym for sym in (self.settings.long_symbol, self.settings.short_symbol)
-                if (p := broker.get_position(sym)) is not None and p.quantity > 0
+                if (p := self._position(broker, sym, positions)) is not None
+                and p.quantity > 0
                 and sym.upper() not in self.limit_prices
             ]
             if missing:
@@ -212,7 +253,8 @@ class Strategy:
         sold_any = False
         for symbol in (self.settings.long_symbol, self.settings.short_symbol):
             # A sell at a price you chose stays working until it fills.
-            fill = self._liquidate(broker, symbol, result, rest=True)
+            fill = self._liquidate(broker, symbol, result, rest=True,
+                                   positions=positions)
             if fill is not None:
                 sold_any = True
         if not sold_any:
@@ -248,9 +290,10 @@ class Strategy:
     def _liquidate(
         self, broker: Broker, symbol: str, result: BrokerResult,
         *, rest: bool = False, leave_working: bool = False,
+        positions: list[Position] | None = None,
     ) -> Fill | None:
         """Sell the entire holding of ``symbol``, confirming the fill."""
-        position = broker.get_position(symbol)
+        position = self._position(broker, symbol, positions)
         if position is None or position.quantity <= 0:
             return None
 
@@ -292,7 +335,8 @@ class Strategy:
             if not fill.complete:
                 result.warnings.append(
                     f"SELL {fill.requested_quantity - int(fill.filled_quantity)} "
-                    f"{symbol} working at ${chosen:,.2f} until it fills")
+                    f"{symbol} working at "
+                    f"${fill.working_limit or chosen:,.2f} until it fills")
         else:
             fill = self.engine.execute_leg(broker, req, leave_working=leave_working)
         result.fills.append(fill)
@@ -301,7 +345,8 @@ class Strategy:
     # --- GO LONG / GO SHORT -----------------------------------------------
 
     def _go_directional(
-        self, broker: Broker, command: Command, result: BrokerResult
+        self, broker: Broker, command: Command, result: BrokerResult,
+        positions: list[Position] | None = None,
     ) -> None:
         if command is Command.GO_LONG:
             target, opposite = self.settings.long_symbol, self.settings.short_symbol
@@ -314,7 +359,8 @@ class Strategy:
         verb = command.value.replace("_", " ")
         try:
             opposite_fill = self._liquidate(
-                broker, opposite, result, leave_working=True)
+                broker, opposite, result, leave_working=True,
+                positions=positions)
         except LegLeftWorking as exc:
             fill = leg_from_exception(exc)
             if fill is not None:
@@ -418,7 +464,7 @@ class Strategy:
             if not fill.complete:
                 result.warnings.append(
                     f"BUY {fill.requested_quantity} {target} working at "
-                    f"${chosen:,.2f} until it fills"
+                    f"${fill.working_limit or chosen:,.2f} until it fills"
                     + (f" ({fill.filled_quantity:g} filled so far)"
                        if fill.filled_quantity else "")
                 )

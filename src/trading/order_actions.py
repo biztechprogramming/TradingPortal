@@ -12,6 +12,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from . import audit as A
+from . import priority
 from .audit import new_command_id
 from .errors import OrderValidationError, TradingError
 from .execution import (
@@ -50,6 +51,7 @@ def _open_order(service: TradingService, broker_name: str, order_id: str) -> tup
     )
 
 
+@priority.order_work
 def cancel_one_order(
     service: TradingService, broker_name: str, order_id: str, source: str = "api",
 ) -> dict[str, Any]:
@@ -78,6 +80,7 @@ def cancel_one_order(
     return {"status": "OK", "broker": broker.name, "order": final.to_dict()}
 
 
+@priority.order_work
 def change_order_price(
     service: TradingService, broker_name: str, order_id: str,
     limit_price: float, source: str = "api",
@@ -119,6 +122,7 @@ def change_order_price(
     return {"status": "OK", "broker": broker.name, "order": new_order.to_dict()}
 
 
+@priority.order_work
 def change_all_order_prices(
     service: TradingService, limit_prices: dict[str, float], source: str = "api",
 ) -> dict[str, Any]:

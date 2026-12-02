@@ -15,6 +15,7 @@ from dataclasses import replace
 from typing import Any
 
 from . import audit as A
+from . import priority
 from .audit import AuditLog, new_command_id, setup_logging
 from .backfill import Backfiller
 from .candles import CandleService, CandleStore
@@ -61,6 +62,7 @@ from .models import (
 )
 from .state import StateStore
 from .strategy import Strategy
+from .execution import ExecutionEngine, SharedQuotes
 from .validation import market_status
 
 log = logging.getLogger("trading.orchestrator")
@@ -896,10 +898,11 @@ class TradingService:
             )
 
             def run_one(broker: Broker) -> Any:
-                return LadderExecutor(
-                    self.settings, self.audit, command_id,
-                    quote_fallback=self._borrow_quote,
-                ).place(broker, symbol, limit_price)
+                with priority.trading():
+                    return LadderExecutor(
+                        self.settings, self.audit, command_id,
+                        quote_fallback=self._borrow_quote,
+                    ).place(broker, symbol, limit_price)
 
             if targets:
                 with ThreadPoolExecutor(max_workers=len(targets)) as pool:
@@ -1011,6 +1014,10 @@ class TradingService:
         )
 
         def cancel_one(broker: Broker) -> dict[str, Any]:
+            with priority.trading():
+                return _cancel_one(broker)
+
+        def _cancel_one(broker: Broker) -> dict[str, Any]:
             entry: dict[str, Any] = {"cancelled": [], "errors": []}
             try:
                 if not broker.connected:
@@ -1090,8 +1097,9 @@ class TradingService:
     ) -> CommandResult:
         """Run one command across every tradable account.
 
-        ``limit_prices`` are limits the user chose, by symbol, placed exactly
-        as given and never repriced. In extended hours GO LONG and GO SHORT
+        ``limit_prices`` are limits the user chose, by symbol. An unfilled
+        one is moved toward the market, at most ``CHASE_MAX_TICKS_<SYMBOL>``
+        ticks from it, then left working. In extended hours GO LONG and GO SHORT
         refuse to run without one for the symbol they buy.
 
         ``max_spread_ticks`` overrides the maximum spread per symbol for this
@@ -1187,9 +1195,11 @@ class TradingService:
                 what = (
                     f"{command.value} with your limits "
                     + ", ".join(f"{k} ${v:,.2f}" for k, v in sorted(limits.items()))
-                    + " (not repriced; the buy stays working until it fills, "
-                    "an unfilled sell is cancelled after "
-                    f"{self.settings.order_fill_timeout_seconds:.0f}s). "
+                    + " (if unfilled, moved toward the market by up to "
+                    + ", ".join(
+                        f"{self.settings.chase_max_ticks_for(k):g}¢ {k}"
+                        for k in sorted(limits))
+                    + ", then left working until it fills). "
                     if limits else
                     f"{command.value} in LIVE mode deploys the whole account. "
                 )
@@ -1335,6 +1345,35 @@ class TradingService:
                 log.info("%s: cannot lend a %s quote: %s", name, symbol, exc)
         return None
 
+    def _prefetch_quotes(
+        self, shared: SharedQuotes, targets: dict[str, Broker],
+        settings: Settings, command_id: str,
+    ) -> None:
+        """Start fetching each symbol's quote for ``shared`` in the background.
+
+        Asked of a Schwab account where there is one: IBKR accounts here
+        often have no market-data subscription and would borrow it anyway.
+        """
+        connected = [b for b in targets.values() if b.connected]
+        if not connected:
+            return
+        source = next((b for b in connected if b.broker_type == "schwab"),
+                      connected[0])
+        engine = ExecutionEngine(settings, self.audit, command_id,
+                                 quote_fallback=self._borrow_quote,
+                                 shared_quotes=shared)
+
+        def fetch(symbol: str) -> None:
+            with priority.trading():
+                try:
+                    engine.fresh_quote(source, symbol, allow_wide=True)
+                except Exception as exc:  # each account still asks its own
+                    log.info("prefetch of %s quote failed: %s", symbol, exc)
+
+        for symbol in settings.symbols:
+            threading.Thread(target=fetch, args=(symbol,), daemon=True,
+                             name=f"prefetch-{symbol}").start()
+
     def _run_all(
         self,
         command: Command,
@@ -1372,13 +1411,20 @@ class TradingService:
             ],
         )
 
+        # One quote per symbol for the whole command, fetched now while the
+        # accounts read their holdings, so it is ready when they need it.
+        shared = SharedQuotes()
+        self._prefetch_quotes(shared, targets, settings, command_id)
+
         def run_one(name: str, broker: Broker) -> BrokerResult:
-            strategy = Strategy(
-                settings, self.audit, command_id,
-                quote_fallback=self._borrow_quote,
-                limit_prices=limits, require_limits=require_limits,
-            )
-            return strategy.run(broker, command)
+            with priority.trading():
+                strategy = Strategy(
+                    settings, self.audit, command_id,
+                    quote_fallback=self._borrow_quote,
+                    limit_prices=limits, require_limits=require_limits,
+                    shared_quotes=shared,
+                )
+                return strategy.run(broker, command)
 
         if targets:
             # Accounts run concurrently and independently: none can block or

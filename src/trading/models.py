@@ -261,6 +261,8 @@ class Fill:
     complete: bool = False
     reprice_count: int = 0
     notes: list[str] = field(default_factory=list)
+    #: The limit the unfilled rest is still working at, if any.
+    working_limit: float | None = None
 
     @property
     def notional(self) -> float:

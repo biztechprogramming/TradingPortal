@@ -18,6 +18,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from . import priority
 from .brokers.base import Broker
 from .errors import BrokerAuthError, BrokerLinkDown, BrokerTimeout
 
@@ -147,7 +148,7 @@ class HealthMonitor:
             running = self._inflight.get(name)
             if running is not None and not running.done():
                 return running, getattr(running, "_started", time.monotonic())
-            future = self._pool.submit(broker.health_check, self.interval)
+            future = self._pool.submit(_exempt_check, broker, self.interval)
             future._started = time.monotonic()  # type: ignore[attr-defined]
             self._inflight[name] = future
             return future, future._started  # type: ignore[attr-defined]
@@ -195,3 +196,10 @@ class HealthMonitor:
         with self._lock:
             self._results.clear()
             self._inflight.clear()
+
+
+def _exempt_check(broker: Broker, max_age: float) -> None:
+    """A health check never waits behind order work, or it would time out
+    and show a trading account red while it is busy trading."""
+    with priority.exempt():
+        broker.health_check(max_age)

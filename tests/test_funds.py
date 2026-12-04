@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import pytest
 
 from trading.funds import FundPlanner
-from trading.models import Command
+from trading.models import Command, Side
 from trading.orchestrator import TradingService
 from tests.conftest import make_broker, make_settings
 
@@ -113,3 +113,29 @@ def test_summary_splits_etf_and_fund_accounts(tmp_path):
     assert g["funds"]["positions_market_value"] == 100 * 20.0
     assert g["funds"]["account_value"] == 10_000 + 100 * 20.0 + 500
     assert g["all"]["account_value"] == g["etf"]["account_value"] + g["funds"]["account_value"]
+
+
+def test_fund_account_cash_is_net_of_pending_fund_buys(tmp_path):
+    from trading.models import Order, OrderState, Side
+
+    svc, _, pcra = build(tmp_path)
+    real = pcra.get_open_orders
+    pending = Order(order_id="F1", symbol="SOPIX", side=Side.BUY, quantity=4_000.0,
+                    limit_price=0.0, state=OrderState.WORKING, order_type="MARKET",
+                    quantity_type="DOLLARS")
+    pcra.get_open_orders = lambda: real() + [pending]
+
+    status = svc.status()
+    assert status["brokers"]["pcra"]["balances"]["cash_available"] == 6_000.0
+    assert status["combined"]["groups"]["funds"]["cash_available"] == 6_000.0
+    assert status["combined"]["groups"]["funds"]["account_value"] == 10_000.0
+
+
+def test_ibkr_cash_is_net_of_working_buys(tmp_path):
+    svc, etf, _ = build(tmp_path)
+    etf.submit_limit_order("PSQ", Side.BUY, 100, 30.00)   # rests below the ask
+    assert svc.status()["brokers"]["etf"]["balances"]["cash_available"] == 50_000.0
+
+    svc2 = TradingService(svc.settings, brokers=dict(svc.brokers))
+    etf.reserves_cash_for_buys = False                     # as IBKR
+    assert svc2.status()["brokers"]["etf"]["balances"]["cash_available"] == 47_000.0

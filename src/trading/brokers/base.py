@@ -42,6 +42,11 @@ class Broker(abc.ABC):
     #: True when this adapter can serve several reads at the same time.
     parallel_reads: bool = False
 
+    #: True when the broker already takes cash set aside for working buy
+    #: orders out of the cash available it reports (Schwab does for stock
+    #: orders; IBKR does not). The dashboard nets them out itself otherwise.
+    reserves_cash_for_buys: bool = True
+
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._account: Account | None = None

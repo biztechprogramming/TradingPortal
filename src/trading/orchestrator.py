@@ -51,7 +51,10 @@ from .health import Health, HealthMonitor
 from .locks import ExecutionLock
 from .session import bar_seconds, compute_session_range
 from .models import (
+    Balances,
     BrokerResult,
+    Order,
+    Side,
     Quote,
     BrokerSnapshot,
     Command,
@@ -248,6 +251,9 @@ class TradingService:
             snapshot.balances = broker.get_available_cash()
             snapshot.open_orders = broker.get_open_orders()
             fund_only = self.fund_accounts.is_fund_only(broker.name)
+            snapshot.balances = _less_unreserved_buys(
+                snapshot.balances, snapshot.open_orders,
+                shares_too=not broker.reserves_cash_for_buys)
             snapshot.exposure = exposure_from_positions(
                 snapshot.positions,
                 *(self.settings.fund_symbols if fund_only else self.settings.symbols),
@@ -279,8 +285,13 @@ class TradingService:
         day = today_utc().isoformat()
         if self._nav_recorded.get(broker.name) == day:
             return
+        b = snapshot.balances
         positions_value = sum(p.market_value for p in snapshot.positions)
-        point = nav_from_snapshot(snapshot.balances.cash_available, positions_value)
+        # The broker's own account value when it gives one: cash available
+        # leaves out cash set aside for working buys.
+        cash = (b.account_value - positions_value if b.account_value is not None
+                else b.cash_available)
+        point = nav_from_snapshot(cash, positions_value)
         if not self.nav.has_date(broker.name, day):
             self.nav.record(broker.name, point)
         self._nav_recorded[broker.name] = day
@@ -1612,3 +1623,19 @@ class _Group:
             "account_value": round(self.value, 2),
             "open_orders": self.orders,
         }
+
+
+def _less_unreserved_buys(balances: Balances, orders: list[Order], *,
+                          shares_too: bool) -> Balances:
+    """Cash available, net of working buys the broker has not set cash aside
+    for: a mutual fund buy by dollars (Schwab never reserves those) and, at a
+    broker that does not reserve at all (IBKR), every buy at its limit."""
+    pending = sum(
+        o.remaining_quantity if o.quantity_type == "DOLLARS"
+        else o.remaining_quantity * o.limit_price
+        for o in orders
+        if o.side is Side.BUY and o.state.is_open
+        and (shares_too or o.quantity_type == "DOLLARS"))
+    if not pending:
+        return balances
+    return replace(balances, cash_available=max(0.0, balances.cash_available - pending))

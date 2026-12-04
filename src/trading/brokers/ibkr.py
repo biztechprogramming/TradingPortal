@@ -125,6 +125,7 @@ PAPER_PREFIXES = ("DU", "DF", "D")
 
 class IBKRBroker(Broker):
     broker_type = "ibkr"
+    reserves_cash_for_buys = False
     name = "ibkr"
 
     def __init__(

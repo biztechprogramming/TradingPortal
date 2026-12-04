@@ -548,3 +548,9 @@ button.danger { background: var(--red); border-color: var(--red); color: #fff; }
 
 .order-actions { white-space: nowrap; text-align: right; }
 .order-actions .small { padding: 2px 8px; }
+
+.fund-plan { width: 100%; border-collapse: collapse; margin: 8px 0; }
+.fund-plan th, .fund-plan td { padding: 4px 8px; border-bottom: 1px solid var(--border, #333); text-align: left; }
+.fund-plan .num { text-align: right; white-space: nowrap; }
+.fund-notes { margin: 8px 0 0; padding-left: 18px; font-size: 0.9em; }
+.modal-box.modal-plan { max-width: 720px; max-height: 90vh; overflow-y: auto; }

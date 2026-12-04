@@ -16,18 +16,6 @@ class Command(str, Enum):
     GO_LONG = "GO_LONG"
     GO_SHORT = "GO_SHORT"
     GO_FLAT = "GO_FLAT"
-    # Mutual-fund-only accounts: the fund pair, at the next closing NAV.
-    FUND_LONG = "FUND_LONG"
-    FUND_SHORT = "FUND_SHORT"
-    FUND_FLAT = "FUND_FLAT"
-
-    @property
-    def is_fund(self) -> bool:
-        return self in (Command.FUND_LONG, Command.FUND_SHORT, Command.FUND_FLAT)
-
-    @property
-    def is_flat(self) -> bool:
-        return self in (Command.GO_FLAT, Command.FUND_FLAT)
 
 
 class Side(str, Enum):
@@ -354,8 +342,6 @@ class BrokerResult:
     needs_attention: bool = False
     started_at: float = field(default_factory=time.time)
     finished_at: float = 0.0
-    #: Mutual-fund orders placed; they fill later, at the closing NAV.
-    orders: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def entry_fill(self) -> Fill | None:
@@ -386,7 +372,6 @@ class BrokerResult:
                 round(entry.average_price, 4) if entry else None
             ),
             "shares": entry.filled_quantity if entry else 0,
-            "orders": self.orders,
         }
 
 

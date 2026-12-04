@@ -112,16 +112,9 @@ class Broker(abc.ABC):
     ) -> Order:
         ...
 
-    def submit_fund_order(
-        self, symbol: str, side: Side, *,
-        dollars: float | None = None, shares: float | None = None,
-    ) -> Order:
-        """A mutual-fund order at the next NAV: a BUY of ``dollars``, or a
-        SELL of all ``shares`` held. Only some brokers support it."""
-        from ..errors import OrderRejected
-        raise OrderRejected(
-            f"{self.name}: mutual fund orders are not supported for this "
-            "account type")
+    def get_fund_nav(self, symbol: str) -> float | None:
+        """A mutual fund's latest NAV, or None where it cannot be read."""
+        return None
 
     @abc.abstractmethod
     def replace_order(self, order_id: str, limit_price: float) -> Order:

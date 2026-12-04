@@ -292,6 +292,14 @@ def create_app(
                                 content={"status": "ERROR", "detail": str(exc)})
         return JSONResponse(status_code=200, content={"status": "OK", **body})
 
+    @app.get("/api/fund-plan", dependencies=[Auth])
+    def fund_plan(side: str) -> JSONResponse:
+        """The mutual fund orders to enter by hand; nothing is placed."""
+        try:
+            return JSONResponse(service.fund_plan(side))
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
     @app.get("/api/audit", dependencies=[Auth])
     def get_audit(
         limit: int = Query(100, ge=1, le=500),

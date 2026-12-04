@@ -288,8 +288,10 @@ def test_fund_only_toggle(client):
     assert client.get("/api/accounts", headers=AUTH).json()["fund_only"] == ["ibkr"]
     assert client.get("/api/status", headers=AUTH).json()["brokers"]["ibkr"]["fund_only"]
 
-    resp = client.post("/api/command", json={"command": "FUND_FLAT"}, headers=AUTH)
-    assert [r["broker"] for r in resp.json()["results"]] == ["ibkr"]
+    plan = client.get("/api/fund-plan?side=short", headers=AUTH)
+    assert plan.status_code == 200
+    assert [a["broker"] for a in plan.json()["accounts"]] == ["ibkr"]
+    assert client.get("/api/fund-plan?side=up", headers=AUTH).status_code == 400
 
     resp = client.post(url, json={"broker": "nope", "fund_only": True}, headers=AUTH)
     assert resp.status_code == 400

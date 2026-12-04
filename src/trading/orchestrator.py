@@ -63,7 +63,7 @@ from .models import (
 from .state import StateStore
 from .strategy import Strategy
 from .fund_accounts import FundAccountStore
-from .funds import FundStrategy
+from .funds import FundPlanner
 from .execution import ExecutionEngine, SharedQuotes
 from .validation import market_status
 
@@ -1180,7 +1180,7 @@ class TradingService:
         """Every gate that can reject a command before the lock is taken."""
         # A prior broker disagreement blocks everything except GO FLAT, which
         # is the command you want available when things have gone wrong.
-        if not command.is_flat:
+        if command is not Command.GO_FLAT:
             self.state.check_mismatch_clear(self.settings.require_mismatch_ack)
 
         self.state.check_daily_limit(self.settings.max_daily_commands)
@@ -1209,8 +1209,6 @@ class TradingService:
                     expires_at=pending.expires_at,
                 )
                 what = (
-                    self._fund_confirmation_text(command)
-                    if command.is_fund else
                     f"{command.value} with your limits "
                     + ", ".join(f"{k} ${v:,.2f}" for k, v in sorted(limits.items()))
                     + " (if unfilled, moved toward the market by up to "
@@ -1245,11 +1243,6 @@ class TradingService:
         user typed, and GO FLAT needs a sell limit for every symbol it will
         sell.
         """
-        if command.is_fund:
-            if limit_prices:
-                raise OrderValidationError(
-                    "mutual funds trade at the closing NAV and take no limit price")
-            return {}, False
         limits: dict[str, float] = {}
         allowed = {s.upper() for s in self.settings.symbols}
         for raw, price in (limit_prices or {}).items():
@@ -1320,21 +1313,7 @@ class TradingService:
             return False
         if self.settings.mode is not TradingMode.LIVE:
             return False
-        return command in (Command.GO_LONG, Command.GO_SHORT,
-                           Command.FUND_LONG, Command.FUND_SHORT)
-
-    def _fund_confirmation_text(self, command: Command) -> str:
-        long_sym, short_sym = self.settings.fund_symbols
-        names = sorted(self.fund_brokers)
-        if command is Command.FUND_FLAT:
-            plan = f"sells all {long_sym} and {short_sym}"
-        else:
-            buy, sell = ((long_sym, short_sym) if command is Command.FUND_LONG
-                         else (short_sym, long_sym))
-            plan = f"sells all {sell} and buys {buy} with the cash available"
-        return (f"{command.value} {plan} in {len(names)} mutual-fund account(s) "
-                f"({', '.join(names) or 'none'}). Mutual funds fill at the next "
-                "closing NAV, not the price now. ")
+        return command in (Command.GO_LONG, Command.GO_SHORT)
 
     @property
     def tradable_brokers(self) -> dict[str, Broker]:
@@ -1356,6 +1335,14 @@ class TradingService:
         """Tradable accounts limited to mutual funds."""
         funds = self.fund_accounts.names()
         return {n: b for n, b in self.tradable_brokers.items() if n in funds}
+
+    def fund_plan(self, side: str) -> dict[str, Any]:
+        """What to enter by hand on schwab.com for FUND LONG/SHORT/FLAT.
+
+        Schwab's Trader API cannot place mutual fund orders, so nothing is
+        sent: this only reads each fund account and works out the orders.
+        """
+        return FundPlanner(self.settings).plan(side, self.fund_brokers)
 
     def set_fund_only(self, name: str, fund_only: bool, source: str = "api") -> dict[str, Any]:
         """Mark one account as mutual-fund only, or back to QQQ/PSQ."""
@@ -1451,8 +1438,8 @@ class TradingService:
             command_id=command_id, command=command, mode=self.settings.mode,
             order_type="LIMIT",
         )
-        targets = self.fund_brokers if command.is_fund else self.etf_brokers
-        if not command.is_flat:
+        targets = self.etf_brokers
+        if command is not Command.GO_FLAT:
             # GO FLAT only reduces risk: always try it everywhere, even on an
             # account whose last check was red.
             targets, skipped = self._healthy_targets(
@@ -1478,14 +1465,10 @@ class TradingService:
         # One quote per symbol for the whole command, fetched now while the
         # accounts read their holdings, so it is ready when they need it.
         shared = SharedQuotes()
-        if not command.is_fund:
-            self._prefetch_quotes(shared, targets, settings, command_id)
+        self._prefetch_quotes(shared, targets, settings, command_id)
 
         def run_one(name: str, broker: Broker) -> BrokerResult:
             with priority.trading():
-                if command.is_fund:
-                    return FundStrategy(settings, self.audit, command_id).run(
-                        broker, command)
                 strategy = Strategy(
                     settings, self.audit, command_id,
                     quote_fallback=self._borrow_quote,

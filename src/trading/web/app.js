@@ -336,10 +336,10 @@ function renderFundPanel(status) {
   const names = fundAccountNames(status);
   $('fund-panel').classList.toggle('hidden', !names.length);
   $('fund-accounts').textContent = names.join(' · ');
-  $('fund-note').textContent = 'Mutual funds fill at the closing NAV, not the price now. '
-    + `Orders close at ${c.fund_order_cutoff || '16:00'} ET. Switching sides sells today `
-    + 'and buys with the cash already there; press again once the sale proceeds arrive '
-    + '(the next trading day) to buy with them.';
+  $('fund-note').textContent = "Schwab's API can't place mutual fund orders, so these "
+    + 'buttons place nothing: they show the orders to enter on schwab.com, worked out from '
+    + `each account now. Enter them before ${c.fund_order_cutoff || '16:00'} ET; they fill `
+    + 'at the closing NAV.';
 }
 
 const fundAccountNames = (status) => Object.entries(status?.brokers || {})
@@ -2054,8 +2054,7 @@ async function changeWorkingOrders() {
 }
 $('btn-change-orders').addEventListener('click', changeWorkingOrders);
 
-const COMMAND_BUTTONS = ['btn-long', 'btn-short', 'btn-flat',
-  'btn-fund-long', 'btn-fund-short', 'btn-fund-flat'];
+const COMMAND_BUTTONS = ['btn-long', 'btn-short', 'btn-flat'];
 
 function setBusy(state) {
   busy = state;
@@ -2363,15 +2362,6 @@ function pickPrices(title, intro, legs, { allowAuto = false, start = {} } = {}) 
  * take a limit you choose. Only extended hours insists on one.
  */
 async function askLimits(command) {
-  if (command === 'FUND_FLAT') {
-    const names = fundAccountNames(window.__lastStatus);
-    return await askConfirm('Confirm FUND FLAT',
-      `<p>Sell all ${esc(fundLongSymbol)} and ${esc(fundShortSymbol)} in
-       ${esc(names.join(', ') || 'no account')}.</p>
-       <p>Mutual funds redeem at the closing NAV, not the price now.</p>`) ? {} : null;
-  }
-  // FUND LONG / SHORT take no price; the server asks for confirmation.
-  if (command.startsWith('FUND_')) return {};
   const required = needsChosenLimit(command);
   const opts = { allowAuto: !required };
   const how = required ? 'Extended hours: ' : '';
@@ -2451,9 +2441,9 @@ $('brokers').addEventListener('change', async (e) => {
     want ? 'Mark as mutual-fund only?' : 'Back to QQQ / PSQ?',
     want
       ? `<p>${esc(broker)} will no longer take ${esc(longSymbol)}/${esc(shortSymbol)} orders.
-         It trades ${esc(fundLongSymbol)} / ${esc(fundShortSymbol)} through the FUND buttons.</p>`
+         The FUND buttons show its ${esc(fundLongSymbol)} / ${esc(fundShortSymbol)} orders to enter by hand.</p>`
       : `<p>${esc(broker)} will take ${esc(longSymbol)}/${esc(shortSymbol)} orders from
-         GO LONG / GO SHORT / GO FLAT again, and no FUND orders.</p>`);
+         GO LONG / GO SHORT / GO FLAT again.</p>`);
   if (!ok) { box.checked = !want; return; }
   const res = await api('/api/accounts/fund-only', {
     method: 'POST', body: JSON.stringify({ broker, fund_only: want }) });
@@ -2545,6 +2535,80 @@ for (const id of COMMAND_BUTTONS) {
     sendCommand(e.currentTarget.dataset.command));
 }
 $('btn-refresh').addEventListener('click', refresh);
+
+// --- mutual-fund accounts: the orders to enter by hand -----------------------
+// Schwab's API cannot place mutual fund orders, so the FUND buttons only read
+// each fund account and show what to enter on schwab.com. Nothing is sent.
+
+function showInfo(title, body) {
+  const box = document.querySelector('#modal .modal-box');
+  box?.classList.add('modal-plan');
+  $('modal-confirm').classList.add('hidden');
+  $('modal-cancel').textContent = 'Close';
+  return askConfirm(title, body).finally(() => {
+    box?.classList.remove('modal-plan');
+    $('modal-confirm').classList.remove('hidden');
+    $('modal-cancel').textContent = 'Cancel';
+  });
+}
+
+function fundStepRow(name, step) {
+  const amount = step.action === 'BUY'
+    ? `<strong>${fmtMoney(step.dollars)}</strong>`
+    : `<strong>All shares</strong> (${fmtNum(step.shares, 3)}, about ${fmtMoney(step.dollars)})`;
+  const est = step.action === 'BUY' && step.shares != null ? `≈ ${fmtNum(step.shares, 3)} sh` : '';
+  return `<tr><td>${esc(name)}</td>
+    <td class="${step.action === 'BUY' ? 'pos' : 'neg'}">${esc(step.action)}</td>
+    <td><strong>${esc(step.symbol)}</strong></td><td class="num">${amount}</td>
+    <td class="num muted">${est}</td></tr>`;
+}
+
+function renderFundPlan(p) {
+  const title = p.side === 'flat' ? 'FUND FLAT' : `FUND ${p.side.toUpperCase()}`;
+  const rows = [];
+  const notes = [];
+  for (const a of p.accounts) {
+    if (a.error) { notes.push(`<li><strong>${esc(a.broker)}:</strong> could not read: ${esc(a.error)}</li>`); continue; }
+    for (const st of a.steps) rows.push(fundStepRow(a.broker, st));
+    if (!a.steps.length) rows.push(`<tr><td>${esc(a.broker)}</td><td colspan="4" class="muted">nothing to enter</td></tr>`);
+    for (const n of a.notes) notes.push(`<li><strong>${esc(a.broker)}:</strong> ${esc(n)}</li>`);
+  }
+  const navs = Object.entries(p.navs || {}).filter(([, v]) => v)
+    .map(([k, v]) => `${esc(k)} ${fmtMoney(v)}`).join(' · ');
+  const late = p.after_cutoff
+    ? `<p class="neg"><strong>It is past the ${esc(p.cutoff)} ET cutoff (${esc(p.now_eastern)}).</strong>
+       An order entered now prices at the next trading day's close.</p>` : '';
+  const body = `${late}
+    <p>Enter these on schwab.com (Trade → Mutual Funds). Nothing has been placed.
+       Each fills at the closing NAV; enter before ${esc(p.cutoff)} ET.</p>
+    <table class="fund-plan"><thead><tr><th>Account</th><th>Action</th><th>Fund</th>
+      <th class="num">Amount</th><th class="num">Est.</th></tr></thead>
+      <tbody>${rows.join('')}</tbody></table>
+    ${navs ? `<p class="muted">Last NAV: ${navs}. Share counts are estimates; buys are by dollar amount
+       (cash less the buffer).</p>` : ''}
+    ${notes.length ? `<ul class="fund-notes">${notes.join('')}</ul>` : ''}`;
+  return { title, body };
+}
+
+async function showFundPlan(side) {
+  const btns = document.querySelectorAll('[data-fund-side]');
+  btns.forEach((b) => { b.disabled = true; });
+  try {
+    const res = await api(`/api/fund-plan?side=${encodeURIComponent(side)}`);
+    if (res.status !== 200) {
+      toast(`Fund plan failed: ${res.body.error || res.body.detail || res.status}`, { error: true });
+      return;
+    }
+    const { title, body } = renderFundPlan(res.body);
+    await showInfo(title, body);
+  } finally {
+    btns.forEach((b) => { b.disabled = false; });
+  }
+}
+
+for (const btn of document.querySelectorAll('[data-fund-side]')) {
+  btn.addEventListener('click', (e) => showFundPlan(e.currentTarget.dataset.fundSide));
+}
 
 renderRangePicker();
 refresh();

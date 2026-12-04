@@ -1638,4 +1638,4 @@ def _less_unreserved_buys(balances: Balances, orders: list[Order], *,
         and (shares_too or o.quantity_type == "DOLLARS"))
     if not pending:
         return balances
-    return replace(balances, cash_available=max(0.0, balances.cash_available - pending))
+    return replace(balances, cash_available=round(max(0.0, balances.cash_available - pending), 2))

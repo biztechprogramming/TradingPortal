@@ -244,7 +244,7 @@ function renderBrokers(status) {
               <td class="num">${q}</td>
               <td class="num">${fund ? 'NAV' : fmtPrice(o.limit_price, tick)}</td>
               <td>${esc(o.state)}</td>
-              <td class="order-actions">${b.read_only ? '' : `${fund ? '' : `
+              <td class="order-actions">${b.read_only || b.fund_only || fund ? '' : `${`
                 <button class="small order-act" data-act="price" data-broker="${esc(name)}"
                   data-id="${esc(o.order_id)}" data-sym="${esc(o.symbol)}" data-side="${esc(o.side)}"
                   data-qty="${o.quantity - filled}" data-limit="${o.limit_price}">Change</button>`}
@@ -1964,16 +1964,14 @@ let workingOrders = [];
 /** Working QQQ/PSQ orders in tradable accounts: exactly what the button cancels. */
 function renderCancelButton(status) {
   const syms = new Set([longSymbol, shortSymbol]);
-  const funds = new Set([fundLongSymbol, fundShortSymbol]);
   const open = Object.values(status.brokers || {})
     .filter((b) => !b.read_only)
     .flatMap((b) => b.open_orders || [])
     .filter((o) => ['PENDING', 'WORKING', 'PARTIALLY_FILLED'].includes(o.state));
-  // Fund orders can be cancelled but have no price to change.
+  // QQQ/PSQ only: mutual fund orders are entered and cancelled on schwab.com.
   const orders = open.filter((o) => syms.has(o.symbol));
-  const fundOrders = open.filter((o) => funds.has(o.symbol));
   workingOrders = orders;
-  workingOrderCount = orders.length + fundOrders.length;
+  workingOrderCount = orders.length;
   $('btn-cancel-orders').disabled = busy || workingOrderCount === 0;
   $('btn-change-orders').disabled = orders.length === 0;
   $('btn-change-orders').textContent = orders.length
@@ -1983,8 +1981,7 @@ function renderCancelButton(status) {
     ? `Cancel ${workingOrderCount} working order${workingOrderCount === 1 ? '' : 's'}`
     : 'Cancel working orders';
   $('cancel-orders-note').textContent = workingOrderCount
-    ? [...orders, ...fundOrders].map((o) => `${o.side} ${o.quantity_type === 'DOLLARS'
-      ? fmtMoney(o.quantity) : fmtNum(o.quantity)} ${o.symbol}`).join(' · ')
+    ? orders.map((o) => `${o.side} ${fmtNum(o.quantity)} ${o.symbol}`).join(' · ')
     : 'no working orders';
 }
 

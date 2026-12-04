@@ -77,3 +77,17 @@ def test_api_route(setup):
             "/api/cancel-orders", headers={"Authorization": "Bearer test-token"})
     assert resp.status_code == 200
     assert resp.json()["cancelled"] == 3
+
+
+def test_mutual_fund_accounts_are_left_alone(tmp_path):
+    settings = make_settings(tmp_path)
+    etf = make_broker(settings, "etf", cash=50_000)
+    pcra = make_broker(settings, "pcra", cash=50_000)
+    etf.submit_limit_order("PSQ", Side.BUY, 10, 30.00)
+    kept = pcra.submit_limit_order("PSQ", Side.BUY, 10, 30.00)
+    service = TradingService(settings, brokers={"etf": etf, "pcra": pcra})
+    service.set_fund_only("pcra", True)
+
+    result = service.cancel_working_orders()
+    assert (result["cancelled"], list(result["results"])) == (1, ["etf"])
+    assert pcra.get_order_status(kept.order_id).state is OrderState.WORKING

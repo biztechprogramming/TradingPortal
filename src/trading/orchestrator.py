@@ -1016,14 +1016,17 @@ class TradingService:
     # --- cancel working orders -------------------------------------------
 
     def cancel_working_orders(self, source: str = "api") -> dict[str, Any]:
-        """Cancel every working QQQ/PSQ and fund order in every tradable account.
+        """Cancel every working QQQ/PSQ order in the QQQ/PSQ accounts.
+
+        Mutual-fund accounts are left alone: Schwab's API cannot place fund
+        orders, so their orders are entered and cancelled on schwab.com.
 
         Positions are untouched. Takes the execution lock so it cannot pull
         an order out from under a running command; that case reports LOCKED.
         Each account is handled independently, and each cancel is confirmed.
         """
         command_id = new_command_id()
-        symbols = set(self.settings.symbols) | set(self.settings.fund_symbols)
+        symbols = set(self.settings.symbols)
         self.audit.record(
             A.COMMAND_RECEIVED, command_id=command_id,
             command="CANCEL_ORDERS", source=source,
@@ -1077,7 +1080,7 @@ class TradingService:
             return entry
 
         with self.lock.acquire(owner=f"{source}:CANCEL_ORDERS:{command_id}"):
-            targets = self.tradable_brokers
+            targets = self.etf_brokers
             results: dict[str, Any] = {}
             if targets:
                 with ThreadPoolExecutor(max_workers=len(targets)) as pool:

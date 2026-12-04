@@ -178,3 +178,35 @@ def test_positions_are_reread_not_assumed(settings, tmp_path):
     assert result.ok
     assert result.exposure_before is Exposure.FLAT
     assert any("already flat" in w for w in result.warnings)
+
+
+# --- a buy of the target already working is left alone ------------------------
+
+
+def test_go_short_keeps_working_psq_buy_and_cancels_qqq(settings, tmp_path):
+    from trading.models import OrderState
+
+    broker = make_broker(settings, cash=10_000)
+    # Below the ask, so both rest instead of filling.
+    psq_buy = broker.submit_limit_order("PSQ", Side.BUY, 100, 30.00)
+    broker.submit_limit_order("QQQ", Side.BUY, 1, 450.00)
+
+    result = run(settings, tmp_path, broker, Command.GO_SHORT)
+
+    assert result.ok, result.errors
+    open_ids = {o.order_id for o in broker.get_open_orders()}
+    assert open_ids == {psq_buy.order_id}
+    assert broker.get_position("PSQ") is None      # no second buy placed
+    assert any("left working" in w for w in result.warnings)
+
+
+def test_go_short_cancels_working_psq_sell(settings, tmp_path):
+    broker = make_broker(settings, cash=10_000, positions={"PSQ": 50})
+    broker.submit_limit_order("PSQ", Side.SELL, 50, 40.00)
+
+    result = run(settings, tmp_path, broker, Command.GO_SHORT)
+
+    assert result.ok, result.errors
+    assert all(o.side is Side.BUY for o in broker.get_open_orders()) \
+        or not broker.get_open_orders()
+    assert any("cancelled" in w for w in result.warnings)

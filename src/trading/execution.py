@@ -321,12 +321,14 @@ class ExecutionEngine:
     def cancel_conflicting_orders(
         self, broker: Broker, symbols: set[str],
         orders: list[Order] | None = None,
+        keep: Callable[[Order], bool] | None = None,
     ) -> list[str]:
         """Cancel every open order in our symbols and confirm each cancel.
 
         A working order we did not place can consume the cash we are about to
         commit, so this runs before any sizing. ``orders`` are the open
-        orders just read, saving a second request for the same list.
+        orders just read, saving a second request for the same list. Orders
+        ``keep`` returns True for are left working.
         """
         cancelled: list[str] = []
         if orders is None:
@@ -334,6 +336,8 @@ class ExecutionEngine:
         upper = {s.upper() for s in symbols}
         for order in orders:
             if order.symbol.upper() not in upper or not order.state.is_open:
+                continue
+            if keep is not None and keep(order):
                 continue
             self._log(
                 A.ORDER_CANCELLED,

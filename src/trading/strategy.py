@@ -87,9 +87,18 @@ class Strategy:
                 snapshot.balances.cash_available if snapshot.balances else 0.0
             )
 
+            # GO LONG / GO SHORT leave a buy of the symbol they would buy
+            # working: it is already doing what was asked. To replace it,
+            # cancel orders first. Everything else in our symbols goes.
+            target = self._target(command)
             cancelled = self.engine.cancel_conflicting_orders(
                 broker, set(self.settings.symbols), orders=snapshot.open_orders,
+                keep=(None if target is None else
+                      lambda o: self._is_working_buy(o, target)),
             )
+            kept_buys = [] if target is None else [
+                o for o in snapshot.open_orders
+                if self._is_working_buy(o, target)]
             # The holdings just read are what gets sold, without asking the
             # broker again. A cancelled order may have filled some shares
             # before it went, so then they are read fresh.
@@ -103,7 +112,8 @@ class Strategy:
             if command is Command.GO_FLAT:
                 self._go_flat(broker, result, positions)
             else:
-                self._go_directional(broker, command, result, positions)
+                self._go_directional(broker, command, result, positions,
+                                     kept_buys=kept_buys)
 
             final = self.reconcile(broker, label="post-command")
             result.exposure_after = final.exposure
@@ -344,9 +354,23 @@ class Strategy:
 
     # --- GO LONG / GO SHORT -----------------------------------------------
 
+    def _target(self, command: Command) -> str | None:
+        """The symbol GO LONG / GO SHORT buys; None for GO FLAT."""
+        if command is Command.GO_LONG:
+            return self.settings.long_symbol
+        if command is Command.GO_SHORT:
+            return self.settings.short_symbol
+        return None
+
+    @staticmethod
+    def _is_working_buy(order, symbol: str) -> bool:
+        return (order.side is Side.BUY and order.state.is_open
+                and order.symbol.upper() == symbol.upper())
+
     def _go_directional(
         self, broker: Broker, command: Command, result: BrokerResult,
         positions: list[Position] | None = None,
+        kept_buys: list | None = None,
     ) -> None:
         if command is Command.GO_LONG:
             target, opposite = self.settings.long_symbol, self.settings.short_symbol
@@ -383,6 +407,16 @@ class Strategy:
                     f"{remaining.quantity:g} shares after the sell filled; "
                     "refusing to buy the other side while both are held"
                 )
+
+        # A buy of the target already working is left alone, and no second
+        # buy is placed beside it.
+        if kept_buys:
+            result.warnings.append(
+                "left working: " + "; ".join(
+                    f"BUY {o.remaining_quantity:g} {o.symbol} at "
+                    f"${o.limit_price:,.2f}" for o in kept_buys)
+                + ". No new order placed; cancel orders first to replace it.")
+            return
 
         # 2. Find out what cash is genuinely available now.
         balances = self._settled_balances(

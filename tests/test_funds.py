@@ -133,12 +133,34 @@ def test_fund_orders_close_at_the_cutoff(tmp_path):
 
 
 def test_schwab_fund_payloads():
-    buy = build_fund_order_payload("sopix", Side.BUY, dollars=1234.567)
+    # Schwab's API takes only EQUITY instruments in SHARES.
+    buy = build_fund_order_payload("sopix", Side.BUY, 123)
     leg = buy["orderLegCollection"][0]
     assert buy["orderType"] == "MARKET" and "price" not in buy
-    assert leg == {"instruction": "BUY", "quantity": 1234.57, "quantityType": "DOLLARS",
-                   "instrument": {"symbol": "SOPIX", "assetType": "MUTUAL_FUND"}}
-    sell = build_fund_order_payload("IVNQX", Side.SELL, shares=12.345)
-    assert sell["orderLegCollection"][0]["quantityType"] == "ALL_SHARES"
+    assert leg == {"instruction": "BUY", "quantity": 123,
+                   "instrument": {"symbol": "SOPIX", "assetType": "EQUITY"}}
+    sell = build_fund_order_payload("IVNQX", Side.SELL, 12.3456)
+    assert sell["orderLegCollection"][0]["quantity"] == 12.346
     with pytest.raises(ValueError):
-        build_fund_order_payload("SOPIX", Side.BUY, dollars=0)
+        build_fund_order_payload("SOPIX", Side.BUY, 0)
+
+
+def test_schwab_fund_buy_is_sized_in_whole_shares_off_the_nav(monkeypatch):
+    from trading.brokers import schwab as S
+
+    sent = {}
+
+    class Resp:
+        headers = {"Location": "/orders/42"}
+
+    broker = S.SchwabBroker.__new__(S.SchwabBroker)
+    broker._account_hash = "H"
+    broker.name = "schwab:x"
+    monkeypatch.setattr(broker, "get_fund_nav", lambda sym: 20.0, raising=False)
+    monkeypatch.setattr(broker, "_request",
+                        lambda m, path, json_body=None, **k: sent.update(body=json_body) or Resp(),
+                        raising=False)
+    order = broker.submit_fund_order("SOPIX", Side.BUY, dollars=10_000)
+    # 10000 / (20 * 1.03) = 485.4 -> 485 whole shares
+    assert sent["body"]["orderLegCollection"][0]["quantity"] == 485
+    assert (order.order_id, order.quantity, order.quantity_type) == ("42", 485, "SHARES")

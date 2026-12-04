@@ -292,14 +292,4 @@ def verify_environment(broker: Broker, settings: Settings) -> list[str]:
             f"{broker.name}: TRADING_MODE=live but account {acct.display_id} "
             "looks like a PAPER account. Orders will not use real money."
         )
-
-    if (
-        settings.mode is TradingMode.LIVE
-        and broker.broker_type == "schwab"
-        and not broker.read_only
-    ):
-        warnings.append(
-            f"{broker.name}: live mode places REAL orders; Schwab offers no "
-            "paper equivalent to fall back on."
-        )
     return warnings

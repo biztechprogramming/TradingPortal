@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import logging
 import os
 import stat
@@ -119,6 +120,10 @@ STATUS_MAP: dict[str, OrderState] = {
 
 #: Schwab documents up to 120 order requests/min/account. We stay under it.
 MAX_REQUESTS_PER_MINUTE = 100
+
+#: A fund buy is sized off the last NAV but fills at tonight's; this much
+#: room keeps a rise by the close from overspending the cash.
+FUND_NAV_HEADROOM = 0.03
 _MUTATING_METHODS = frozenset({"POST", "PUT", "DELETE", "PATCH"})
 
 
@@ -608,8 +613,20 @@ class SchwabBroker(Broker):
         self, symbol: str, side: Side, *,
         dollars: float | None = None, shares: float | None = None,
     ) -> Order:
-        body = build_fund_order_payload(symbol, side, dollars=dollars,
-                                        shares=shares)
+        """Schwab's Trader API takes only EQUITY instruments in SHARES, so a
+        fund buy for ``dollars`` is sent as the whole shares that amount buys
+        at the last NAV, less :data:`FUND_NAV_HEADROOM` in case the NAV rises
+        by the close."""
+        if side is Side.BUY:
+            if dollars is None or not dollars > 0:
+                raise OrderRejected("a fund buy needs a positive dollar amount")
+            nav = self.get_fund_nav(symbol)
+            shares = math.floor(dollars / (nav * (1 + FUND_NAV_HEADROOM)))
+            if shares < 1:
+                raise OrderRejected(
+                    f"${dollars:,.2f} buys no whole share of {symbol.upper()} "
+                    f"at ${nav:,.2f}")
+        body = build_fund_order_payload(symbol, side, shares)
         resp = self._request(
             "POST",
             f"/trader/v1/accounts/{self._account_hash}/orders",
@@ -622,18 +639,33 @@ class SchwabBroker(Broker):
                 "header; the order id is unknown. Check the account's orders "
                 "before retrying."
             )
-        leg = body["orderLegCollection"][0]
         return Order(
             order_id=order_id,
             symbol=symbol.upper(),
             side=side,
-            quantity=float(leg["quantity"]),
+            quantity=float(body["orderLegCollection"][0]["quantity"]),
             limit_price=0.0,
             state=OrderState.PENDING,
             broker=self.name,
             order_type="MARKET",
-            quantity_type=leg["quantityType"],
+            quantity_type="SHARES",
         )
+
+    def get_fund_nav(self, symbol: str) -> float:
+        """The fund's latest NAV (yesterday's until tonight's is struck)."""
+        resp = self._request(
+            "GET", "/marketdata/v1/quotes", params={"symbols": symbol.upper()}
+        )
+        entry = (resp.json() or {}).get(symbol.upper()) or {}
+        quote = entry.get("quote", {}) or {}
+        for key in ("nAV", "lastPrice", "closePrice", "mark"):
+            try:
+                value = float(quote.get(key) or 0)
+            except (TypeError, ValueError):
+                continue
+            if value > 0:
+                return value
+        raise OrderRejected(f"Schwab returned no NAV for {symbol.upper()}")
 
     def replace_order(self, order_id: str, limit_price: float) -> Order:
         """Schwab replaces atomically; the response carries a *new* order id.
@@ -887,32 +919,27 @@ def build_order_payload(
     }
 
 
-def build_fund_order_payload(
-    symbol: str, side: Side, *,
-    dollars: float | None = None, shares: float | None = None,
-) -> dict[str, Any]:
+def build_fund_order_payload(symbol: str, side: Side, shares: float) -> dict[str, Any]:
     """A mutual-fund order, filled at the fund's next NAV.
 
-    A buy is for a dollar amount; a sell redeems every share held. Mutual
-    funds take no limit price.
+    Schwab's Trader API rejects ``MUTUAL_FUND`` instruments and ``DOLLARS``
+    or ``ALL_SHARES`` quantities ("Valid value for assetType is [EQUITY,
+    OPTION]", "only SHARES is supported"), so a fund goes as an EQUITY
+    market order for a share count. Mutual funds take no limit price.
     """
-    if side is Side.BUY:
-        if dollars is None or not dollars > 0:
-            raise ValueError("a fund buy needs a positive dollar amount")
-        leg = {"instruction": "BUY", "quantity": round(float(dollars), 2),
-               "quantityType": "DOLLARS"}
-    else:
-        if shares is None or not shares > 0:
-            raise ValueError("a fund sell needs the shares held")
-        leg = {"instruction": "SELL", "quantity": float(shares),
-               "quantityType": "ALL_SHARES"}
-    leg["instrument"] = {"symbol": symbol.upper(), "assetType": "MUTUAL_FUND"}
+    if shares is None or not shares > 0:
+        raise ValueError("a fund order needs a positive share count")
+    qty = int(shares) if float(shares).is_integer() else round(float(shares), 3)
     return {
         "orderType": "MARKET",
         "session": "NORMAL",
         "duration": "DAY",
         "orderStrategyType": "SINGLE",
-        "orderLegCollection": [leg],
+        "orderLegCollection": [{
+            "instruction": "BUY" if side is Side.BUY else "SELL",
+            "quantity": qty,
+            "instrument": {"symbol": symbol.upper(), "assetType": "EQUITY"},
+        }],
     }
 
 

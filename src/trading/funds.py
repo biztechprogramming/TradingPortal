@@ -228,6 +228,8 @@ class FundStrategy:
         order = broker.submit_fund_order(symbol, side, dollars=dollars, shares=shares)
         self.audit.record(A.ORDER_SUBMITTED, command_id=self.command_id,
                           broker=broker.name, order=order.to_dict(), funds=True)
+        if side is Side.BUY and order.quantity_type != "DOLLARS":
+            what = f"BUY {order.quantity:g} {symbol} (about ${dollars:,.0f})"
         order = self._confirm(broker, order)
         result.orders.append(order.to_dict())
         if order.state is OrderState.REJECTED:

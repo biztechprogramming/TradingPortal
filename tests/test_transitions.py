@@ -182,9 +182,8 @@ def test_positions_are_reread_not_assumed(settings, tmp_path):
 
 # --- a buy of the target already working is left alone ------------------------
 
-def test_go_short_keeps_working_psq_buy_and_cancels_qqq(settings, tmp_path):
-    from trading.models import OrderState
 
+def test_go_short_keeps_working_psq_buy_and_cancels_qqq(settings, tmp_path):
     broker = make_broker(settings, cash=10_000)
     # Below the ask, so both rest instead of filling.
     psq_buy = broker.submit_limit_order("PSQ", Side.BUY, 100, 30.00)

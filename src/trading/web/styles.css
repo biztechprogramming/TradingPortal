@@ -149,11 +149,14 @@ h3 { margin: 0 0 10px; font-size: 16px; }
   margin-bottom: 16px;
 }
 
-.combined-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
-  gap: 12px;
-}
+.summary-wrap { overflow-x: auto; }
+.summary-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.summary-table th, .summary-table td { padding: 8px 10px; text-align: left; white-space: nowrap; }
+.summary-table thead th { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 500; }
+.summary-table tbody tr { border-top: 1px solid var(--panel-2); }
+.summary-table .num { text-align: right; }
+.summary-table tbody td { font-size: 16px; font-weight: 600; }
+.summary-table tr.summary-total { background: var(--panel-2); }
 .stat { background: var(--panel-2); border-radius: 8px; padding: 10px 12px; }
 .stat-label { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
 .stat-value { font-size: 19px; font-weight: 600; margin-top: 3px; font-variant-numeric: tabular-nums; }

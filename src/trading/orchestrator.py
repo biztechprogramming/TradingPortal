@@ -376,56 +376,45 @@ class TradingService:
         }
 
     def _combine(self, snapshots: dict[str, BrokerSnapshot]) -> dict[str, Any]:
+        """Totals for the QQQ/PSQ accounts, the mutual-fund accounts, and all.
+
+        The top-level keys keep their meaning for the QQQ/PSQ side (exposure,
+        shares) and the money figures are for every account; ``groups``
+        breaks them out.
+        """
         long_sym, short_sym = self.settings.symbols
-        total_long = total_short = total_cash = total_value = 0.0
-        exposures: set[Exposure] = set()
-        connected = 0
-        open_orders = 0
-
+        fund_long, fund_short = self.settings.fund_symbols
         fund_only = self.fund_accounts.names()
+        groups = {
+            "etf": _Group(long_sym, short_sym),
+            "funds": _Group(fund_long, fund_short),
+        }
         for name, snapshot in snapshots.items():
-            if snapshot.connected and not snapshot.error:
-                connected += 1
-            if name in fund_only:
-                # Their cash and value count; their stance is in fund terms
-                # and is shown on their own cards, not in the QQQ/PSQ one.
-                if snapshot.balances:
-                    total_cash += snapshot.balances.cash_available
-                total_value += sum(p.market_value for p in snapshot.positions)
-                open_orders += len(snapshot.open_orders)
-                continue
-            total_long += snapshot.position_qty(long_sym)
-            total_short += snapshot.position_qty(short_sym)
-            if snapshot.balances:
-                total_cash += snapshot.balances.cash_available
-            total_value += sum(p.market_value for p in snapshot.positions)
-            open_orders += len(snapshot.open_orders)
-            if snapshot.connected and not snapshot.error:
-                exposures.add(snapshot.exposure)
-
-        if not exposures:
-            combined_exposure = Exposure.UNKNOWN
-        elif len(exposures) == 1:
-            combined_exposure = next(iter(exposures))
-        else:
-            combined_exposure = Exposure.MIXED
+            groups["funds" if name in fund_only else "etf"].add(snapshot)
+        etf, funds = groups["etf"], groups["funds"]
+        everything = _Group.total(etf, funds)
 
         return {
             "brokers_total": len(snapshots),
-            "brokers_connected": connected,
-            f"{long_sym}_shares": total_long,
-            f"{short_sym}_shares": total_short,
+            "brokers_connected": everything.connected,
+            f"{long_sym}_shares": etf.long,
+            f"{short_sym}_shares": etf.short,
             "long_symbol": long_sym,
             "short_symbol": short_sym,
             "chart_symbols": list(self.settings.chart_symbols),
-            "long_shares": total_long,
-            "short_shares": total_short,
-            "cash_available": round(total_cash, 2),
-            "positions_market_value": round(total_value, 2),
-            "account_value": round(total_cash + total_value, 2),
-            "exposure": combined_exposure.value,
-            "open_orders": open_orders,
-            "exposures_agree": len(exposures) <= 1,
+            "long_shares": etf.long,
+            "short_shares": etf.short,
+            "cash_available": round(everything.cash, 2),
+            "positions_market_value": round(everything.positions, 2),
+            "account_value": round(everything.value, 2),
+            "exposure": etf.exposure().value,
+            "open_orders": everything.orders,
+            "exposures_agree": len(etf.exposures) <= 1,
+            "groups": {
+                "etf": etf.to_dict(),
+                "funds": funds.to_dict(),
+                "all": everything.to_dict(),
+            },
         }
 
     def performance(
@@ -1560,3 +1549,66 @@ class TradingService:
                 broker.close()
             except Exception:
                 pass
+
+
+class _Group:
+    """Running totals for one set of accounts on the summary."""
+
+    def __init__(self, long_sym: str = "", short_sym: str = "") -> None:
+        self.long_sym, self.short_sym = long_sym, short_sym
+        self.long = self.short = self.cash = self.positions = self.value = 0.0
+        self.orders = self.accounts = self.connected = 0
+        self.exposures: set[Exposure] = set()
+
+    def add(self, snapshot: BrokerSnapshot) -> None:
+        """Positions are the traded pair only; anything else held (such as
+        the SWGXX cash sweep) is cash. Account value is the broker's own."""
+        self.accounts += 1
+        traded = {self.long_sym.upper(), self.short_sym.upper()}
+        self.positions += sum(p.market_value for p in snapshot.positions
+                              if p.symbol.upper() in traded)
+        b = snapshot.balances
+        if b is not None:
+            self.cash += b.cash_available
+            self.value += (b.account_value if b.account_value is not None
+                           else b.cash_balance + sum(p.market_value for p in snapshot.positions))
+        self.orders += len(snapshot.open_orders)
+        self.long += snapshot.position_qty(self.long_sym)
+        self.short += snapshot.position_qty(self.short_sym)
+        if snapshot.connected and not snapshot.error:
+            self.connected += 1
+            self.exposures.add(snapshot.exposure)
+
+    def exposure(self) -> Exposure:
+        if not self.exposures:
+            return Exposure.UNKNOWN
+        if len(self.exposures) == 1:
+            return next(iter(self.exposures))
+        return Exposure.MIXED
+
+    @classmethod
+    def total(cls, *groups: "_Group") -> "_Group":
+        out = cls()
+        for g in groups:
+            out.cash += g.cash
+            out.positions += g.positions
+            out.value += g.value
+            out.orders += g.orders
+            out.accounts += g.accounts
+            out.connected += g.connected
+        return out
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "accounts": self.accounts,
+            "connected": self.connected,
+            "long_symbol": self.long_sym,
+            "short_symbol": self.short_sym,
+            "long_shares": self.long,
+            "short_shares": self.short,
+            "exposure": self.exposure().value if self.long_sym else None,
+            "cash_available": round(self.cash, 2),
+            "positions_market_value": round(self.positions, 2),
+            "account_value": round(self.value, 2),
+            "open_orders": self.orders,
+        }

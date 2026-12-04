@@ -281,6 +281,7 @@ class IBKRTwsBroker(Broker):
             cash_balance=tags.get("TotalCashValue", 0.0),
             settled_cash=settled or None,
             currency="USD",
+            account_value=tags.get("NetLiquidation"),
         )
 
     # --- contracts & quotes ----------------------------------------------

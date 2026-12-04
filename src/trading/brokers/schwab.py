@@ -518,6 +518,7 @@ class SchwabBroker(Broker):
             settled_cash=(
                 num("cashAvailableForTrading") if account_type != "MARGIN" else None
             ),
+            account_value=num("liquidationValue") if "liquidationValue" in current else None,
         )
 
     def get_quote(self, symbol: str) -> Quote:

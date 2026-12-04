@@ -155,21 +155,32 @@ function renderCombined(c) {
   $('long-sub').textContent = longSymbol;
   $('short-sub').textContent = shortSymbol;
 
-  const stats = [
-    ['Exposure', `<span class="pill pill-${c.exposure}">${c.exposure}</span>`],
-    [`${longSymbol} shares`, fmtNum(c.long_shares)],
-    [`${shortSymbol} shares`, fmtNum(c.short_shares)],
-    ['Cash available', fmtMoney(c.cash_available)],
-    ['Positions value', fmtMoney(c.positions_market_value)],
-    ['Account value', fmtMoney(c.account_value)],
-    ['Open orders', fmtNum(c.open_orders)],
-    ['Brokers up', `${c.brokers_connected} / ${c.brokers_total}`],
-  ];
-  $('combined').innerHTML = stats
-    .map(([label, value]) =>
-      `<div class="stat"><div class="stat-label">${label}</div>
-       <div class="stat-value">${value}</div></div>`)
-    .join('');
+  // One row each for the QQQ/PSQ accounts and the mutual-fund accounts,
+  // then the total of both.
+  const g = c.groups || {};
+  const row = (label, r, total = false) => {
+    if (!r) return '';
+    const shares = r.long_symbol
+      ? `${fmtNum(r.long_shares, r.long_shares % 1 ? 3 : 0)} ${esc(r.long_symbol)} · ${fmtNum(r.short_shares, r.short_shares % 1 ? 3 : 0)} ${esc(r.short_symbol)}`
+      : '';
+    return `<tr class="${total ? 'summary-total' : ''}">
+      <th>${label}</th>
+      <td>${r.exposure ? `<span class="pill pill-${r.exposure}">${r.exposure}</span>` : ''}</td>
+      <td class="num">${shares}</td>
+      <td class="num">${fmtMoney(r.cash_available)}</td>
+      <td class="num">${fmtMoney(r.positions_market_value)}</td>
+      <td class="num">${fmtMoney(r.account_value)}</td>
+      <td class="num">${fmtNum(r.open_orders)}</td>
+      <td class="num">${r.connected} / ${r.accounts}</td></tr>`;
+  };
+  $('combined').innerHTML = `<table class="summary-table">
+    <thead><tr><th></th><th>Exposure</th><th class="num">Shares</th>
+      <th class="num">Cash available</th><th class="num">Positions value</th>
+      <th class="num">Account value</th><th class="num">Open orders</th>
+      <th class="num">Accounts up</th></tr></thead>
+    <tbody>${row(`${esc(longSymbol)} / ${esc(shortSymbol)} accounts`, g.etf)}
+      ${g.funds?.accounts ? row('Mutual-fund accounts', g.funds) : ''}
+      ${row('Combined', g.all, true)}</tbody></table>`;
 }
 
 function renderBrokers(status) {

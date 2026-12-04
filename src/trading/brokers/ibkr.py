@@ -527,6 +527,7 @@ class IBKRBroker(Broker):
             cash_balance=num("cashbalance"),
             settled_cash=settled or None,
             currency="USD",
+            account_value=summary.get("netliquidation"),
         )
 
     def _account_summary(self) -> dict[str, float]:
@@ -537,7 +538,7 @@ class IBKRBroker(Broker):
             log.debug("IBKR account summary unavailable: %s", exc)
             return {}
         out: dict[str, float] = {}
-        for key in ("buyingpower", "availablefunds"):
+        for key in ("buyingpower", "availablefunds", "netliquidation"):
             entry = raw.get(key) if isinstance(raw, dict) else None
             amount = entry.get("amount") if isinstance(entry, dict) else entry
             value = _num(amount)

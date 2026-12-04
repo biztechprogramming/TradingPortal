@@ -174,6 +174,8 @@ class Balances:
     #: Cash that has fully settled (T+1). ``None`` when unreported.
     settled_cash: float | None = None
     currency: str = "USD"
+    #: The broker's own total account value (net liquidation), when reported.
+    account_value: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

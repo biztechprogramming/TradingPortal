@@ -99,3 +99,17 @@ def test_fund_only_marks_persist_and_show_on_status(tmp_path):
     assert again.fund_brokers == {}
     with pytest.raises(Exception, match="unknown account"):
         again.set_fund_only("nope", True)
+
+
+
+def test_summary_splits_etf_and_fund_accounts(tmp_path):
+    svc, _, pcra = build(tmp_path, fund_positions={"SOPIX": 100, "SWGXX": 500})
+    pcra.set_quote("SWGXX", 1.0, 1.0)
+    g = svc.status()["combined"]["groups"]
+
+    assert (g["etf"]["accounts"], g["funds"]["accounts"], g["all"]["accounts"]) == (1, 1, 2)
+    assert g["funds"]["short_shares"] == 100
+    # The SWGXX sweep is cash, not a position; account value counts it once.
+    assert g["funds"]["positions_market_value"] == 100 * 20.0
+    assert g["funds"]["account_value"] == 10_000 + 100 * 20.0 + 500
+    assert g["all"]["account_value"] == g["etf"]["account_value"] + g["funds"]["account_value"]

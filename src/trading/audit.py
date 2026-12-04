@@ -59,6 +59,7 @@ MISMATCH_ACK = "safety.mismatch_acknowledged"
 LOCK_ACQUIRED = "safety.lock_acquired"
 LOCK_CONTENDED = "safety.lock_contended"
 DUPLICATE_SUPPRESSED = "safety.duplicate_suppressed"
+FUND_ACCOUNT_SET = "config.fund_account_set"
 
 
 class AuditLog:

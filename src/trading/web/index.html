@@ -40,6 +40,28 @@
     <span id="cancel-orders-note" class="muted">no working orders</span>
   </section>
 
+  <section id="fund-panel" class="fund-panel hidden">
+    <div class="fund-head">
+      <strong>Mutual-fund accounts</strong>
+      <span id="fund-accounts" class="muted"></span>
+    </div>
+    <div class="fund-actions">
+      <button id="btn-fund-long" class="action action-long" data-command="FUND_LONG">
+        <span class="action-title">FUND LONG</span>
+        <span class="action-sub" id="fund-long-sub">IVNQX</span>
+      </button>
+      <button id="btn-fund-short" class="action action-short" data-command="FUND_SHORT">
+        <span class="action-title">FUND SHORT</span>
+        <span class="action-sub" id="fund-short-sub">SOPIX</span>
+      </button>
+      <button id="btn-fund-flat" class="action action-flat" data-command="FUND_FLAT">
+        <span class="action-title">FUND FLAT</span>
+        <span class="action-sub">CASH</span>
+      </button>
+    </div>
+    <p id="fund-note" class="sub-note"></p>
+  </section>
+
   <section class="spread-control">
     <div class="spread-title">
       <strong>Max spread</strong>

@@ -20,6 +20,9 @@ let TOKEN = readToken();
 let busy = false;
 let longSymbol = 'QQQ';
 let shortSymbol = 'PSQ';
+// Mutual-fund-only (PCRA) accounts trade this pair instead, at the closing NAV.
+let fundLongSymbol = 'IVNQX';
+let fundShortSymbol = 'SOPIX';
 let assetVersion = null;
 
 const $ = (id) => document.getElementById(id);
@@ -188,14 +191,20 @@ function renderBrokers(status) {
       const acct = b.account
         ? `${esc(b.account.display_id)}${b.account.is_paper ? ' <span class="pill pill-ok">PAPER</span>' : ''}`
         : '<span class="muted">none</span>';
-      const roBadge = b.read_only ? '<span class="badge-ro">READ-ONLY</span>' : '';
+      const roBadge = (b.read_only ? '<span class="badge-ro">READ-ONLY</span>' : '')
+        + (b.fund_only ? '<span class="badge-fund">FUNDS</span>' : '');
+      const fundRow = b.read_only ? '' : `<div class="kv"><span>Mutual funds only</span><span>
+        <label class="fund-toggle"><input type="checkbox" class="fund-only-toggle"
+          data-broker="${esc(name)}" ${b.fund_only ? 'checked' : ''}>
+          ${b.fund_only ? `FUND buttons (${esc(fundLongSymbol)} / ${esc(fundShortSymbol)})`
+            : `${esc(longSymbol)} / ${esc(shortSymbol)} buttons`}</label></span></div>`;
       const up = b.health ? b.health.tradable : (b.connected && !b.error);
 
       // Position is whatever the broker reports and nothing else. Last shares
       // is history -- what most recently filled -- and is shown beside it so
       // the two are never confused for one another.
       const fills = lastFills[name] || {};
-      const positionRows = symbols.map((sym) => {
+      const positionRows = (b.fund_only ? [fundLongSymbol, fundShortSymbol] : symbols).map((sym) => {
         const held = qty(b, sym);
         const last = fills[sym];
         const tick = window.__lastLadder?.symbols?.[sym]?.tick;
@@ -222,19 +231,23 @@ function renderBrokers(status) {
         ? orders.map((o) => {
             const tick = window.__lastLadder?.symbols?.[o.symbol]?.tick;
             const filled = o.filled_quantity || 0;
-            const q = filled > 0
+            const dollars = o.quantity_type === 'DOLLARS';
+            const fund = o.order_type === 'MARKET' && o.quantity_type !== 'SHARES';
+            const q = dollars ? fmtMoney(o.quantity)
+              : o.quantity_type === 'ALL_SHARES' ? `all ${fmtNum(o.quantity)}`
+              : filled > 0
               ? `${fmtNum(filled)} / ${fmtNum(o.quantity)}`
               : fmtNum(o.quantity);
             return `<tr>
               <td><span class="pill pill-${o.side === 'BUY' ? 'LONG' : 'SHORT'}">${esc(o.side)}</span></td>
               <td>${esc(o.symbol)}</td>
               <td class="num">${q}</td>
-              <td class="num">${fmtPrice(o.limit_price, tick)}</td>
+              <td class="num">${fund ? 'NAV' : fmtPrice(o.limit_price, tick)}</td>
               <td>${esc(o.state)}</td>
-              <td class="order-actions">${b.read_only ? '' : `
+              <td class="order-actions">${b.read_only ? '' : `${fund ? '' : `
                 <button class="small order-act" data-act="price" data-broker="${esc(name)}"
                   data-id="${esc(o.order_id)}" data-sym="${esc(o.symbol)}" data-side="${esc(o.side)}"
-                  data-qty="${o.quantity - filled}" data-limit="${o.limit_price}">Change</button>
+                  data-qty="${o.quantity - filled}" data-limit="${o.limit_price}">Change</button>`}
                 <button class="small danger order-act" data-act="cancel" data-broker="${esc(name)}"
                   data-id="${esc(o.order_id)}" data-sym="${esc(o.symbol)}" data-side="${esc(o.side)}"
                   data-qty="${o.quantity - filled}" data-limit="${o.limit_price}">Cancel</button>`}</td>
@@ -252,6 +265,7 @@ function renderBrokers(status) {
         <div class="kv"><span>Connection</span><span>${b.connected && !b.error ? 'connected' : 'disconnected'}</span></div>
         ${tradingRow(b.health)}
         <div class="kv"><span>Account</span><span>${acct}</span></div>
+        ${fundRow}
         <div class="kv"><span>Cash available</span><span>${fmtMoney(b.balances?.cash_available)}</span></div>
         <div class="kv"><span>Buying power</span><span>${fmtMoney(b.balances?.buying_power)}</span></div>
 
@@ -305,10 +319,31 @@ const BUY_BUTTONS = ['btn-long', 'btn-short'];
 function redAccounts(status) {
   const accts = Object.entries(status.brokers || {}).filter(([, b]) => !b.read_only);
   const red = accts.filter(([, b]) => b.health && !b.health.tradable);
-  noAccountTradable = accts.length > 0
-    && accts.every(([, b]) => b.health) && red.length === accts.length;
+  // GO LONG / GO SHORT go only to the QQQ/PSQ accounts.
+  const etf = accts.filter(([, b]) => !b.fund_only);
+  noAccountTradable = etf.length > 0
+    && etf.every(([, b]) => b.health && !b.health.tradable);
   return red;
 }
+
+/** The FUND buttons: shown while any account is marked mutual-fund only. */
+function renderFundPanel(status) {
+  const c = status.config || {};
+  fundLongSymbol = c.fund_long_symbol || fundLongSymbol;
+  fundShortSymbol = c.fund_short_symbol || fundShortSymbol;
+  $('fund-long-sub').textContent = fundLongSymbol;
+  $('fund-short-sub').textContent = fundShortSymbol;
+  const names = fundAccountNames(status);
+  $('fund-panel').classList.toggle('hidden', !names.length);
+  $('fund-accounts').textContent = names.join(' · ');
+  $('fund-note').textContent = 'Mutual funds fill at the closing NAV, not the price now. '
+    + `Orders close at ${c.fund_order_cutoff || '16:00'} ET. Switching sides sells today `
+    + 'and buys with the cash already there; press again once the sale proceeds arrive '
+    + '(the next trading day) to buy with them.';
+}
+
+const fundAccountNames = (status) => Object.entries(status?.brokers || {})
+  .filter(([, b]) => b.fund_only && !b.read_only).map(([n]) => n);
 
 function applyTradingBlock() {
   const why = noAccountTradable
@@ -1785,6 +1820,7 @@ async function refreshOnce() {
     renderCombined(s.combined || {});
     renderSpreadControl(s.config || {});
     renderCancelButton(s);
+    renderFundPanel(s);
     renderBrokers(s);
     toastCommandErrors(s);
     renderEvents(audit.body.events || []);
@@ -1928,23 +1964,27 @@ let workingOrders = [];
 /** Working QQQ/PSQ orders in tradable accounts: exactly what the button cancels. */
 function renderCancelButton(status) {
   const syms = new Set([longSymbol, shortSymbol]);
-  const orders = Object.values(status.brokers || {})
+  const funds = new Set([fundLongSymbol, fundShortSymbol]);
+  const open = Object.values(status.brokers || {})
     .filter((b) => !b.read_only)
     .flatMap((b) => b.open_orders || [])
-    .filter((o) => syms.has(o.symbol)
-      && ['PENDING', 'WORKING', 'PARTIALLY_FILLED'].includes(o.state));
+    .filter((o) => ['PENDING', 'WORKING', 'PARTIALLY_FILLED'].includes(o.state));
+  // Fund orders can be cancelled but have no price to change.
+  const orders = open.filter((o) => syms.has(o.symbol));
+  const fundOrders = open.filter((o) => funds.has(o.symbol));
   workingOrders = orders;
-  workingOrderCount = orders.length;
+  workingOrderCount = orders.length + fundOrders.length;
   $('btn-cancel-orders').disabled = busy || workingOrderCount === 0;
-  $('btn-change-orders').disabled = workingOrderCount === 0;
-  $('btn-change-orders').textContent = workingOrderCount
-    ? `Change ${workingOrderCount} working order${workingOrderCount === 1 ? '' : 's'}`
+  $('btn-change-orders').disabled = orders.length === 0;
+  $('btn-change-orders').textContent = orders.length
+    ? `Change ${orders.length} working order${orders.length === 1 ? '' : 's'}`
     : 'Change working orders';
   $('btn-cancel-orders').textContent = workingOrderCount
     ? `Cancel ${workingOrderCount} working order${workingOrderCount === 1 ? '' : 's'}`
     : 'Cancel working orders';
   $('cancel-orders-note').textContent = workingOrderCount
-    ? orders.map((o) => `${o.side} ${fmtNum(o.quantity)} ${o.symbol}`).join(' · ')
+    ? [...orders, ...fundOrders].map((o) => `${o.side} ${o.quantity_type === 'DOLLARS'
+      ? fmtMoney(o.quantity) : fmtNum(o.quantity)} ${o.symbol}`).join(' · ')
     : 'no working orders';
 }
 
@@ -2014,7 +2054,8 @@ async function changeWorkingOrders() {
 }
 $('btn-change-orders').addEventListener('click', changeWorkingOrders);
 
-const COMMAND_BUTTONS = ['btn-long', 'btn-short', 'btn-flat'];
+const COMMAND_BUTTONS = ['btn-long', 'btn-short', 'btn-flat',
+  'btn-fund-long', 'btn-fund-short', 'btn-fund-flat'];
 
 function setBusy(state) {
   busy = state;
@@ -2322,6 +2363,15 @@ function pickPrices(title, intro, legs, { allowAuto = false, start = {} } = {}) 
  * take a limit you choose. Only extended hours insists on one.
  */
 async function askLimits(command) {
+  if (command === 'FUND_FLAT') {
+    const names = fundAccountNames(window.__lastStatus);
+    return await askConfirm('Confirm FUND FLAT',
+      `<p>Sell all ${esc(fundLongSymbol)} and ${esc(fundShortSymbol)} in
+       ${esc(names.join(', ') || 'no account')}.</p>
+       <p>Mutual funds redeem at the closing NAV, not the price now.</p>`) ? {} : null;
+  }
+  // FUND LONG / SHORT take no price; the server asks for confirmation.
+  if (command.startsWith('FUND_')) return {};
   const required = needsChosenLimit(command);
   const opts = { allowAuto: !required };
   const how = required ? 'Extended hours: ' : '';
@@ -2391,6 +2441,29 @@ async function orderAction(btn) {
   else toast(`Cancel failed: ${res.body?.detail || res.status}`, { error: true, ms: 10000 });
   refresh();
 }
+// Mark an account mutual-fund only (FUND buttons) or back to QQQ/PSQ.
+$('brokers').addEventListener('change', async (e) => {
+  const box = e.target.closest('.fund-only-toggle');
+  if (!box) return;
+  const broker = box.dataset.broker;
+  const want = box.checked;
+  const ok = await askConfirm(
+    want ? 'Mark as mutual-fund only?' : 'Back to QQQ / PSQ?',
+    want
+      ? `<p>${esc(broker)} will no longer take ${esc(longSymbol)}/${esc(shortSymbol)} orders.
+         It trades ${esc(fundLongSymbol)} / ${esc(fundShortSymbol)} through the FUND buttons.</p>`
+      : `<p>${esc(broker)} will take ${esc(longSymbol)}/${esc(shortSymbol)} orders from
+         GO LONG / GO SHORT / GO FLAT again, and no FUND orders.</p>`);
+  if (!ok) { box.checked = !want; return; }
+  const res = await api('/api/accounts/fund-only', {
+    method: 'POST', body: JSON.stringify({ broker, fund_only: want }) });
+  if (res.status === 200) toast(`${broker}: ${want ? 'mutual funds only' : `${longSymbol}/${shortSymbol}`}`);
+  else {
+    box.checked = !want;
+    toast(`Could not change ${broker}: ${res.body?.detail || res.status}`, { error: true, ms: 10000 });
+  }
+  refresh();
+});
 $('brokers').addEventListener('click', (e) => {
   const btn = e.target.closest('.order-act');
   if (!btn) return;
@@ -2444,7 +2517,7 @@ function reportResult(command, res) {
     const lines = (b.results || [])
       .map((r) => `${r.broker}: ${r.exposure_before} → ${r.exposure_after}` +
         (r.last_execution_price ? `, ${r.shares} @ ${fmtMoney(r.last_execution_price)}` : '') +
-        (r.warnings || []).filter((w) => w.includes('working at'))
+        (r.warnings || []).filter((w) => /working at|placed|left pending|proceeds|already/.test(w))
           .map((w) => ` · ${esc(w)}`).join(''))
       .join('<br>');
     setAlerts([{ level: 'ok', html: `<strong>${command} complete.</strong><br>${lines}` }]);
@@ -2467,7 +2540,7 @@ function reportResult(command, res) {
   setAlerts([{ level: 'error', html: `<strong>${command} — ${esc(b.status || res.status)}</strong><br>${detail}` }]);
 }
 
-for (const id of ['btn-long', 'btn-short', 'btn-flat']) {
+for (const id of COMMAND_BUTTONS) {
   $(id).addEventListener('click', (e) =>
     sendCommand(e.currentTarget.dataset.command));
 }

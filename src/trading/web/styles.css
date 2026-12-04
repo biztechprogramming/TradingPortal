@@ -94,6 +94,22 @@ h3 { margin: 0 0 10px; font-size: 16px; }
 .cancel-row { display: flex; align-items: center; gap: 12px; margin: -8px 0 18px; }
 .cancel-row button { padding: 8px 16px; }
 
+/* --- mutual-fund accounts --------------------------------------------- */
+.fund-panel {
+  margin: -8px 0 18px; padding: 12px 14px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.fund-head { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+.fund-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 10px; }
+.fund-actions .action { padding: 14px 10px; }
+.fund-actions .action-title { font-size: 17px; }
+.fund-toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.badge-fund {
+  display: inline-block; margin-left: 6px; padding: 1px 6px;
+  border-radius: 999px; font-size: 10px; font-weight: 700;
+  background: #203a3a; color: #7fd6d6; letter-spacing: .04em;
+}
+
 /* --- spread slider ----------------------------------- */
 .spread-control {
   margin: -8px 0 18px;

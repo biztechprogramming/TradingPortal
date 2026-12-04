@@ -8,6 +8,7 @@ consume.
 from __future__ import annotations
 
 import os
+import re
 import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -133,6 +134,16 @@ class Settings:
     #: allowlist -- an order for one of these is rejected like any other
     #: unknown ticker.
     reference_symbols: tuple[str, ...] = ("NDX", "NQ")
+    #: Mutual funds for accounts that can hold nothing else (PCRA retirement
+    #: accounts). They trade once a day at the closing NAV, so they have their
+    #: own buttons and never take QQQ/PSQ orders.
+    fund_long_symbol: str = "IVNQX"
+    fund_short_symbol: str = "SOPIX"
+    #: Fund orders are refused after this Eastern time (HH:MM): later ones
+    #: would sit queued overnight for the next day's NAV.
+    fund_order_cutoff: str = "16:00"
+    #: The smallest fund purchase worth placing, in dollars.
+    fund_min_order_dollars: float = 100.0
 
     # --- brokers ----------------------------------------------------------
     brokers_enabled: tuple[str, ...] = ("schwab", "ibkr")
@@ -319,6 +330,11 @@ class Settings:
         return (self.long_symbol, self.short_symbol)
 
     @property
+    def fund_symbols(self) -> tuple[str, str]:
+        """The mutual-fund pair traded in fund-only accounts."""
+        return (self.fund_long_symbol, self.fund_short_symbol)
+
+    @property
     def chart_symbols(self) -> tuple[str, ...]:
         """Everything the dashboard charts: the tradable pair plus references."""
         return self.symbols + tuple(
@@ -434,6 +450,10 @@ class Settings:
             "short_symbol": self.short_symbol,
             "reference_symbols": list(self.reference_symbols),
             "chart_symbols": list(self.chart_symbols),
+            "fund_long_symbol": self.fund_long_symbol,
+            "fund_short_symbol": self.fund_short_symbol,
+            "fund_order_cutoff": self.fund_order_cutoff,
+            "fund_min_order_dollars": self.fund_min_order_dollars,
             "brokers_enabled": list(self.brokers_enabled),
             "cash_buffer_dollars": self.cash_buffer_dollars,
             "allow_margin": self.allow_margin,
@@ -621,6 +641,10 @@ def load_settings(env_file: str | os.PathLike[str] | None = ".env") -> Settings:
         long_symbol=(_env("LONG_SYMBOL", "QQQ") or "QQQ").upper(),
         reference_symbols=reference_symbols,
         short_symbol=(_env("SHORT_SYMBOL", "PSQ") or "PSQ").upper(),
+        fund_long_symbol=(_env("FUND_LONG_SYMBOL", "IVNQX") or "IVNQX").upper(),
+        fund_short_symbol=(_env("FUND_SHORT_SYMBOL", "SOPIX") or "SOPIX").upper(),
+        fund_order_cutoff=_env("FUND_ORDER_CUTOFF", "16:00") or "16:00",
+        fund_min_order_dollars=_float("FUND_MIN_ORDER_DOLLARS", 100.0),
         brokers_enabled=brokers,
         schwab_app_key=_env("SCHWAB_APP_KEY"),
         schwab_app_secret=_env("SCHWAB_APP_SECRET"),
@@ -732,6 +756,12 @@ def validate_settings(s: Settings) -> None:
         )
     if s.long_symbol == s.short_symbol:
         raise ConfigError("LONG_SYMBOL and SHORT_SYMBOL must differ")
+    if s.fund_long_symbol == s.fund_short_symbol:
+        raise ConfigError("FUND_LONG_SYMBOL and FUND_SHORT_SYMBOL must differ")
+    if set(s.fund_symbols) & set(s.symbols):
+        raise ConfigError("fund symbols must differ from LONG_SYMBOL/SHORT_SYMBOL")
+    if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", s.fund_order_cutoff):
+        raise ConfigError("FUND_ORDER_CUTOFF must be HH:MM, e.g. 16:00")
     for sym in s.reference_symbols:
         if sym in s.symbols:
             raise ConfigError(

@@ -280,6 +280,62 @@ class SimulatedBroker(Broker):
             self.submitted_orders.append(order)
             return order
 
+    def submit_fund_order(
+        self, symbol: str, side: Side, *,
+        dollars: float | None = None, shares: float | None = None,
+    ) -> Order:
+        """Queued for the closing NAV: it stays working until :meth:`price_funds`."""
+        self._tick(mutating=True)
+        symbol = symbol.upper()
+        with self._lock:
+            if self.sim.reject_next:
+                msg = self.sim.reject_next
+                self.sim.reject_next = None
+                raise OrderRejected(f"{self.name}: {msg}")
+            if side is Side.BUY:
+                if dollars is None or not dollars > 0:
+                    raise OrderRejected(f"{self.name}: fund buy needs dollars")
+                if dollars > self._cash + 1e-6:
+                    raise InsufficientFunds(
+                        f"{self.name}: ${dollars:,.2f} exceeds cash ${self._cash:,.2f}")
+                qty, qtype = float(dollars), "DOLLARS"
+            else:
+                held = self._positions.get(symbol, 0.0)
+                if not shares or shares > held + 1e-9:
+                    raise OrderRejected(
+                        f"{self.name}: cannot sell {shares} {symbol}, holding {held:g}")
+                qty, qtype = float(shares), "ALL_SHARES"
+            order_id = f"SIM-{next(_ids):06d}"
+            order = Order(
+                order_id=order_id, symbol=symbol, side=side, quantity=qty,
+                limit_price=0.0, state=OrderState.WORKING, broker=self.name,
+                client_order_id=order_id, simulated=True,
+                order_type="MARKET", quantity_type=qtype,
+            )
+            self._orders[order_id] = order
+            self.submitted_orders.append(order)
+            return order
+
+    def price_funds(self, navs: dict[str, float]) -> None:
+        """Fill every working fund order at these NAVs, as the close would."""
+        with self._lock:
+            for order in list(self._orders.values()):
+                if not order.state.is_open or order.quantity_type == "SHARES":
+                    continue
+                nav = navs[order.symbol]
+                if order.side is Side.BUY:
+                    shares = order.quantity / nav
+                    self._cash -= order.quantity
+                    self._positions[order.symbol] = (
+                        self._positions.get(order.symbol, 0.0) + shares)
+                else:
+                    shares = self._positions.pop(order.symbol, 0.0)
+                    self._cash += shares * nav
+                order.filled_quantity = order.quantity
+                order.average_fill_price = nav
+                order.state = OrderState.FILLED
+                order.updated_at = time.time()
+
     def replace_order(self, order_id: str, limit_price: float) -> Order:
         self._tick(mutating=True)
         with self._lock:
@@ -327,8 +383,8 @@ class SimulatedBroker(Broker):
     # --- simulation internals --------------------------------------------
 
     def _maybe_fill(self, order: Order) -> None:
-        if self.sim.never_fill:
-            return
+        if self.sim.never_fill or order.quantity_type != "SHARES":
+            return  # fund orders wait for price_funds()
         if self._poll_counts.get(order.order_id, 0) < self.sim.polls_before_fill:
             return
 
@@ -511,6 +567,16 @@ class ShadowBroker(Broker):
     ) -> Order:
         self._prime()
         order = self._sim.submit_limit_order(symbol, side, quantity, limit_price)
+        order.simulated = True
+        return order
+
+    def submit_fund_order(
+        self, symbol: str, side: Side, *,
+        dollars: float | None = None, shares: float | None = None,
+    ) -> Order:
+        self._prime()
+        order = self._sim.submit_fund_order(symbol, side, dollars=dollars,
+                                            shares=shares)
         order.simulated = True
         return order
 

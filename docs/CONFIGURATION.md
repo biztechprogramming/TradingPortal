@@ -235,6 +235,20 @@ bar can only say *which hour* a high happened in, which is not a time.
 | `SESSION_REFRESH_SECONDS` | 45 | Floor between fine-series refreshes |
 | `QUOTE_DISPLAY_TTL_SECONDS` | 5 | Dashboard quote memo. Order pricing never uses it |
 | `REFERENCE_SYMBOLS` | NDX,NQ | Charted but **never** tradable — see below |
+| `FUND_LONG_SYMBOL` | IVNQX | Fund bought by FUND LONG in mutual-fund-only accounts |
+| `FUND_SHORT_SYMBOL` | SOPIX | Fund bought by FUND SHORT in mutual-fund-only accounts |
+| `FUND_ORDER_CUTOFF` | 16:00 | Eastern time after which fund orders are refused |
+| `FUND_MIN_ORDER_DOLLARS` | 100 | Smallest fund purchase placed |
+
+Accounts that can hold only mutual funds (PCRA retirement accounts) are marked
+with the "Mutual funds only" switch on their dashboard card; the list is kept
+in `var/state/fund_accounts.json`. Those accounts never take QQQ/PSQ orders.
+FUND LONG / FUND SHORT / FUND FLAT trade them instead: a buy is for the cash
+available less `CASH_BUFFER_DOLLARS`, a sell redeems every share, and both
+fill at the fund's next closing NAV. A pending buy of the target fund is left
+alone. Sale proceeds arrive after the NAV, so switching sides buys with the
+cash already there; press the button again the next trading day to invest
+the proceeds.
 
 `REFERENCE_SYMBOLS` is a comma-separated list charted alongside the traded
 pair, because QQQ and PSQ both track the Nasdaq-100 and the underlying is what

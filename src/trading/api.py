@@ -105,6 +105,11 @@ class OrderActionRequest(BaseModel):
         None, gt=0, description="New limit (change price only)")
 
 
+class FundAccountRequest(BaseModel):
+    broker: str = Field(..., description="Account name as the dashboard shows it")
+    fund_only: bool = Field(..., description="True: mutual funds only (PCRA)")
+
+
 class ChangeAllRequest(BaseModel):
     limit_prices: dict[str, float] = Field(
         ..., description="Symbol -> new limit; every working order in it moves")
@@ -272,8 +277,20 @@ def create_app(
                 for name, broker in sorted(service.brokers.items())
             ],
             "tradable": sorted(service.tradable_brokers),
+            "fund_only": sorted(service.fund_accounts.names()),
             "trading_allowlist_active": bool(settings.trading_accounts),
         }
+
+    @app.post("/api/accounts/fund-only", dependencies=[Auth])
+    def set_fund_only(payload: FundAccountRequest) -> JSONResponse:
+        """Mark an account mutual-fund only (FUND buttons) or QQQ/PSQ."""
+        try:
+            body = service.set_fund_only(payload.broker, payload.fund_only,
+                                         source="dashboard")
+        except TradingError as exc:
+            return JSONResponse(status_code=400,
+                                content={"status": "ERROR", "detail": str(exc)})
+        return JSONResponse(status_code=200, content={"status": "OK", **body})
 
     @app.get("/api/audit", dependencies=[Auth])
     def get_audit(

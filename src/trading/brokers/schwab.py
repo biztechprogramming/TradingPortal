@@ -604,6 +604,37 @@ class SchwabBroker(Broker):
             broker=self.name,
         )
 
+    def submit_fund_order(
+        self, symbol: str, side: Side, *,
+        dollars: float | None = None, shares: float | None = None,
+    ) -> Order:
+        body = build_fund_order_payload(symbol, side, dollars=dollars,
+                                        shares=shares)
+        resp = self._request(
+            "POST",
+            f"/trader/v1/accounts/{self._account_hash}/orders",
+            json_body=body,
+        )
+        order_id = _order_id_from_location(resp)
+        if not order_id:
+            raise OrderRejected(
+                "Schwab accepted the fund order but returned no Location "
+                "header; the order id is unknown. Check the account's orders "
+                "before retrying."
+            )
+        leg = body["orderLegCollection"][0]
+        return Order(
+            order_id=order_id,
+            symbol=symbol.upper(),
+            side=side,
+            quantity=float(leg["quantity"]),
+            limit_price=0.0,
+            state=OrderState.PENDING,
+            broker=self.name,
+            order_type="MARKET",
+            quantity_type=leg["quantityType"],
+        )
+
     def replace_order(self, order_id: str, limit_price: float) -> Order:
         """Schwab replaces atomically; the response carries a *new* order id.
 
@@ -856,6 +887,35 @@ def build_order_payload(
     }
 
 
+def build_fund_order_payload(
+    symbol: str, side: Side, *,
+    dollars: float | None = None, shares: float | None = None,
+) -> dict[str, Any]:
+    """A mutual-fund order, filled at the fund's next NAV.
+
+    A buy is for a dollar amount; a sell redeems every share held. Mutual
+    funds take no limit price.
+    """
+    if side is Side.BUY:
+        if dollars is None or not dollars > 0:
+            raise ValueError("a fund buy needs a positive dollar amount")
+        leg = {"instruction": "BUY", "quantity": round(float(dollars), 2),
+               "quantityType": "DOLLARS"}
+    else:
+        if shares is None or not shares > 0:
+            raise ValueError("a fund sell needs the shares held")
+        leg = {"instruction": "SELL", "quantity": float(shares),
+               "quantityType": "ALL_SHARES"}
+    leg["instrument"] = {"symbol": symbol.upper(), "assetType": "MUTUAL_FUND"}
+    return {
+        "orderType": "MARKET",
+        "session": "NORMAL",
+        "duration": "DAY",
+        "orderStrategyType": "SINGLE",
+        "orderLegCollection": [leg],
+    }
+
+
 def _order_id_from_location(resp: httpx.Response) -> str | None:
     location = resp.headers.get("Location") or resp.headers.get("location")
     if not location:
@@ -884,6 +944,8 @@ def _parse_order(raw: dict[str, Any], broker: str) -> Order:
         average_fill_price=avg_price,
         status_message=str(raw.get("statusDescription", "") or ""),
         broker=broker,
+        order_type=str(raw.get("orderType", "LIMIT") or "LIMIT").upper(),
+        quantity_type=str(leg.get("quantityType", "SHARES") or "SHARES").upper(),
     )
 
 

@@ -275,3 +275,21 @@ def test_last_fills_prefer_the_broker_and_drop_gone_accounts(settings):
     assert fills["schwab"]["PSQ"]["shares"] == 5040            # newest broker fill
     assert fills["schwab"]["PSQ"]["price"] == 27.8485
     assert fills["ibkr"]["PSQ"]["shares"] == 10                # history fallback
+
+
+# --- mutual-fund-only accounts ----------------------------------------------
+
+
+def test_fund_only_toggle(client):
+    url = "/api/accounts/fund-only"
+    assert client.post(url, json={"broker": "ibkr", "fund_only": True}).status_code == 401
+    resp = client.post(url, json={"broker": "ibkr", "fund_only": True}, headers=AUTH)
+    assert resp.status_code == 200 and resp.json()["fund_accounts"] == ["ibkr"]
+    assert client.get("/api/accounts", headers=AUTH).json()["fund_only"] == ["ibkr"]
+    assert client.get("/api/status", headers=AUTH).json()["brokers"]["ibkr"]["fund_only"]
+
+    resp = client.post("/api/command", json={"command": "FUND_FLAT"}, headers=AUTH)
+    assert [r["broker"] for r in resp.json()["results"]] == ["ibkr"]
+
+    resp = client.post(url, json={"broker": "nope", "fund_only": True}, headers=AUTH)
+    assert resp.status_code == 400

@@ -32,7 +32,10 @@ if TYPE_CHECKING:
 log = logging.getLogger("trading.order_actions")
 
 
-def _open_order(service: TradingService, broker_name: str, order_id: str) -> tuple[Broker, Order]:
+def _open_order(
+    service: TradingService, broker_name: str, order_id: str,
+    *, include_funds: bool = False,
+) -> tuple[Broker, Order]:
     broker = service.tradable_brokers.get(broker_name)
     if broker is None:
         raise OrderValidationError(f"no tradable account named {broker_name!r}")
@@ -42,6 +45,8 @@ def _open_order(service: TradingService, broker_name: str, order_id: str) -> tup
     if not broker.connected:
         broker.connect()
     symbols = {s.upper() for s in service.settings.symbols}
+    if include_funds:  # a fund order can be cancelled, never re-priced
+        symbols |= {s.upper() for s in service.settings.fund_symbols}
     for order in broker.get_open_orders_for(symbols):
         if str(order.order_id) == order_id:
             return broker, order
@@ -60,7 +65,7 @@ def cancel_one_order(
         A.COMMAND_RECEIVED, command_id=command_id, command="CANCEL_ORDER",
         source=source, broker=broker_name, order_id=order_id,
     )
-    broker, order = _open_order(service, broker_name, order_id)
+    broker, order = _open_order(service, broker_name, order_id, include_funds=True)
     note_cancel(broker.name, order.order_id)
     broker.cancel_order(order.order_id)
     final = broker.wait_until_cancelled(

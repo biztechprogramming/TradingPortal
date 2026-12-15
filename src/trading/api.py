@@ -79,8 +79,7 @@ class CommandRequest(BaseModel):
         None,
         description=(
             'Limits you chose, by symbol, e.g. {"QQQ": 655.10, "PSQ": 27.40}. '
-            "If unfilled, moved toward the market by at most "
-            "CHASE_MAX_TICKS_<SYMBOL> ticks, then left working. Required for the "
+            "Placed exactly as given and never moved. Required for the "
             "symbol bought by GO_LONG / GO_SHORT in extended hours."
         ),
     )

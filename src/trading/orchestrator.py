@@ -1116,9 +1116,8 @@ class TradingService:
     ) -> CommandResult:
         """Run one command across every tradable account.
 
-        ``limit_prices`` are limits the user chose, by symbol. An unfilled
-        one is moved toward the market, at most ``CHASE_MAX_TICKS_<SYMBOL>``
-        ticks from it, then left working. In extended hours GO LONG and GO SHORT
+        ``limit_prices`` are limits the user chose, by symbol. Placed exactly
+        as given, never moved, and left working until they fill. In extended hours GO LONG and GO SHORT
         refuse to run without one for the symbol they buy.
 
         ``max_spread_ticks`` overrides the maximum spread per symbol for this
@@ -1214,11 +1213,7 @@ class TradingService:
                 what = (
                     f"{command.value} with your limits "
                     + ", ".join(f"{k} ${v:,.2f}" for k, v in sorted(limits.items()))
-                    + " (if unfilled, moved toward the market by up to "
-                    + ", ".join(
-                        f"{self.settings.chase_max_ticks_for(k):g}¢ {k}"
-                        for k in sorted(limits))
-                    + ", then left working until it fills). "
+                    + " (exactly that price, left working until it fills). "
                     if limits else
                     f"{command.value} in LIVE mode deploys the whole account. "
                 )

@@ -56,8 +56,7 @@ class Strategy:
         shared_quotes: SharedQuotes | None = None,
     ) -> None:
         self.settings = settings
-        #: Limits the user chose, by symbol. Placed as given; an unfilled one
-        #: is moved toward the market, at most CHASE_MAX_TICKS_<SYMBOL> away.
+        #: Limits the user chose, by symbol. Placed exactly as given, never moved.
         self.limit_prices = {k.upper(): v for k, v in (limit_prices or {}).items()}
         #: Extended hours: every leg of GO LONG/SHORT must use a chosen limit.
         self.require_limits = require_limits

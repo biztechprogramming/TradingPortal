@@ -1113,11 +1113,14 @@ class TradingService:
         source: str = "api",
         max_spread_ticks: dict[str, float] | None = None,
         limit_prices: dict[str, float] | None = None,
+        chase: list[str] | None = None,
     ) -> CommandResult:
         """Run one command across every tradable account.
 
-        ``limit_prices`` are limits the user chose, by symbol. Placed exactly
-        as given, never moved, and left working until they fill. In extended hours GO LONG and GO SHORT
+        ``limit_prices`` are limits the user chose, by symbol, placed exactly
+        as given. Only a symbol listed in ``chase`` (its CHASE box ticked)
+        has an unfilled one moved toward the market, at most
+        ``CHASE_MAX_TICKS_<SYMBOL>`` ticks from it. In extended hours GO LONG and GO SHORT
         refuse to run without one for the symbol they buy.
 
         ``max_spread_ticks`` overrides the maximum spread per symbol for this
@@ -1135,13 +1138,16 @@ class TradingService:
             order_type="LIMIT",
             max_spread_ticks=max_spread_ticks,
             limit_prices=limit_prices,
+            chase=chase,
         )
 
         try:
             settings = self._command_settings(max_spread_ticks)
             limits, require_limits = self._chosen_limits(command, limit_prices)
+            chasing = frozenset(
+                s.upper() for s in (chase or ()) if s.upper() in limits)
             self._preflight(command, request_id, confirm_token, force,
-                            command_id, limits=limits)
+                            command_id, limits=limits, chase=chasing)
         except TradingError as exc:
             self.audit.record(
                 A.COMMAND_REJECTED,
@@ -1159,7 +1165,8 @@ class TradingService:
                 )
                 self.state.record_command(command.value, command_id, request_id)
                 return self._run_all(command, command_id, settings,
-                                     limits=limits, require_limits=require_limits)
+                                     limits=limits, chase=chasing,
+                                     require_limits=require_limits)
         except TradingError as exc:
             if isinstance(exc, ExecutionLocked):
                 self.audit.record(
@@ -1178,6 +1185,7 @@ class TradingService:
         force: bool,
         command_id: str,
         limits: dict[str, float] | None = None,
+        chase: frozenset[str] = frozenset(),
     ) -> None:
         """Every gate that can reject a command before the lock is taken."""
         # A prior broker disagreement blocks everything except GO FLAT, which
@@ -1197,6 +1205,8 @@ class TradingService:
         if limits:
             # A token for one price can never authorize another.
             key += ":" + ",".join(f"{k}@{v:.4f}" for k, v in sorted(limits.items()))
+            # ...nor can a token for a fixed price authorize a chase.
+            key += ":chase=" + ",".join(sorted(chase))
         if self._needs_confirmation(command):
             if not confirm_token or not self.state.consume_confirmation(
                 confirm_token, key
@@ -1213,7 +1223,13 @@ class TradingService:
                 what = (
                     f"{command.value} with your limits "
                     + ", ".join(f"{k} ${v:,.2f}" for k, v in sorted(limits.items()))
-                    + " (exactly that price, left working until it fills). "
+                    + " (" + "; ".join(
+                        f"{k}: CHASE on, if unfilled moved toward the market "
+                        f"by up to {self.settings.chase_max_ticks_for(k):g}¢"
+                        if k in chase else
+                        f"{k}: exactly that price, never moved"
+                        for k in sorted(limits))
+                    + "; left working until it fills). "
                     if limits else
                     f"{command.value} in LIVE mode deploys the whole account. "
                 )
@@ -1429,6 +1445,7 @@ class TradingService:
         settings: Settings | None = None,
         *,
         limits: dict[str, float] | None = None,
+        chase: frozenset[str] = frozenset(),
         require_limits: bool = False,
     ) -> CommandResult:
         settings = settings or self.settings
@@ -1470,7 +1487,8 @@ class TradingService:
                 strategy = Strategy(
                     settings, self.audit, command_id,
                     quote_fallback=self._borrow_quote,
-                    limit_prices=limits, require_limits=require_limits,
+                    limit_prices=limits, chase=chase,
+                    require_limits=require_limits,
                     shared_quotes=shared,
                 )
                 return strategy.run(broker, command)

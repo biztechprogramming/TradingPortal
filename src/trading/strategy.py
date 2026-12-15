@@ -52,12 +52,16 @@ class Strategy:
         clock: Callable[[], float] = time.monotonic,
         quote_fallback: QuoteFallback | None = None,
         limit_prices: dict[str, float] | None = None,
+        chase: set[str] | frozenset[str] | None = None,
         require_limits: bool = False,
         shared_quotes: SharedQuotes | None = None,
     ) -> None:
         self.settings = settings
-        #: Limits the user chose, by symbol. Placed exactly as given, never moved.
+        #: Limits the user chose, by symbol. Placed exactly as given.
         self.limit_prices = {k.upper(): v for k, v in (limit_prices or {}).items()}
+        #: Symbols whose CHASE box the user ticked. Only these may have an
+        #: unfilled chosen limit moved toward the market.
+        self.chase = frozenset(s.upper() for s in (chase or ()))
         #: Extended hours: every leg of GO LONG/SHORT must use a chosen limit.
         self.require_limits = require_limits
         self.audit = audit_log
@@ -338,6 +342,7 @@ class Strategy:
             quantity=quantity,
             position_quantity=position.quantity,
             fixed_limit=chosen,
+            chase=symbol.upper() in self.chase,
         )
         if chosen is not None and rest:
             fill = self.engine.place_resting_leg(broker, req)
@@ -489,6 +494,7 @@ class Strategy:
             budget=budget,
             balances=balances,
             fixed_limit=chosen,
+            chase=target.upper() in self.chase,
         )
         if chosen is not None:
             # A buy at a price you chose waits for the market to come to it,

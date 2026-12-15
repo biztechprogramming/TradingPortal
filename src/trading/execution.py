@@ -31,7 +31,7 @@ from .errors import (
 )
 from .models import Balances, Fill, Order, OrderState, Quote, Side
 from .pricing import (
-    PriceDecision, compute_limit_price, should_reprice, validate_quote,
+    PriceDecision, compute_limit_price, round_to_tick, should_reprice, validate_quote,
 )
 from .sizing import lot_floor
 from .validation import validate_order
@@ -50,8 +50,12 @@ class LegRequest:
     #: Position size available to sell, used by pre-submit validation.
     position_quantity: float | None = None
     balances: Balances | None = None
-    #: A limit the user chose. Placed exactly as given and never moved.
+    #: A limit the user chose. Placed exactly as given.
     fixed_limit: float | None = None
+    #: Only when the user ticked CHASE for this symbol: an unfilled chosen
+    #: limit is moved toward the market, at most ``CHASE_MAX_TICKS_<SYMBOL>``
+    #: from it. Off unless asked for.
+    chase: bool = False
 
 
 @dataclass
@@ -63,6 +67,8 @@ class _LegState:
     order_ids: list[str] = field(default_factory=list)
     reprices: int = 0
     notes: list[str] = field(default_factory=list)
+    #: Chase steps skipped for want of a usable quote.
+    chase_misses: int = 0
 
     def record(self, order: Order) -> None:
         if not order.order_id:
@@ -421,6 +427,8 @@ class ExecutionEngine:
 
         deadline = self._clock() + self.settings.order_fill_timeout_seconds
         next_reprice = self._clock() + self.settings.reprice_interval_seconds
+        chasing = fixed is not None and req.chase and self._can_chase(req.symbol)
+        next_chase = self._clock() + self.settings.chase_interval_seconds
         current_limit = decision.limit_price
         abort_error: TradingError | None = None
         last_filled = 0.0
@@ -467,6 +475,7 @@ class ExecutionEngine:
                     current_limit = replacement.limit_price
                     if fixed is not None:
                         fixed = replacement.limit_price
+                    chasing = False     # the price you set by hand stays
                     state.record(order)
                     continue
                 if _was_cancelled_outside(broker.name, order.order_id) or fixed:
@@ -509,6 +518,14 @@ class ExecutionEngine:
                 )
                 timed_out = True
                 break
+
+            if chasing and now >= next_chase:
+                next_chase = now + self.settings.chase_interval_seconds
+                step = self._chase_step(broker, req, state, order, current_limit)
+                if step is None:
+                    chasing = False
+                else:
+                    order, current_limit = step
 
             if (fixed is None and now >= next_reprice
                     and state.reprices < self.settings.max_reprice_attempts):
@@ -606,7 +623,10 @@ class ExecutionEngine:
     def place_resting_leg(self, broker: Broker, req: LegRequest) -> Fill:
         """Place a chosen-limit order and leave it working until it fills.
 
-        Never cancelled and never re-priced: your price is the price. A broker
+        Never cancelled, and placed at exactly your price. Only if you ticked
+        CHASE for the symbol is an unfilled one moved toward the market (see
+        :meth:`_chase_step`), never past the furthest price allowed from
+        yours; it stays working there. A broker
         rejection is still reported as one; whatever has filled by the time
         this returns is in the fill, and the rest keeps working.
         """
@@ -632,6 +652,9 @@ class ExecutionEngine:
         state.record(order)
         current = price
         ack_deadline = self._clock() + self.REST_ACK_SECONDS
+        chasing = req.chase and self._can_chase(req.symbol)
+        next_chase = self._clock() + self.settings.chase_interval_seconds
+        chase_deadline = self._clock() + self.settings.order_fill_timeout_seconds
         while True:
             order = broker.get_order_status(order.order_id)
             state.record(order)
@@ -650,12 +673,23 @@ class ExecutionEngine:
                 replacement = _take_replacement(broker.name, order.order_id, self._sleep)
                 if replacement is None:
                     break           # cancelled from the dashboard or at the broker
-                order, current = replacement, replacement.limit_price
+                order, current, chasing = replacement, replacement.limit_price, False
                 state.record(order)
                 continue
             if order.state.is_terminal:
                 break
-            if self._clock() >= ack_deadline:
+            now = self._clock()
+            if chasing and now >= chase_deadline:
+                chasing = False
+            if chasing and now >= next_chase:
+                next_chase = now + self.settings.chase_interval_seconds
+                step = self._chase_step(broker, req, state, order, current)
+                if step is None:
+                    chasing = False
+                elif step[0] is not order:
+                    order, current = step
+                    continue
+            if not chasing and now >= ack_deadline:
                 break
             self._sleep(self.settings.order_poll_interval_seconds)
 
@@ -666,6 +700,71 @@ class ExecutionEngine:
             fill.notes.append(f"working at ${current:,.2f} until it fills{moved}")
             fill.working_limit = current
         return fill
+
+    # --- chasing a chosen price ---------------------------------------------
+
+    def _can_chase(self, symbol: str) -> bool:
+        return self.settings.chase_max_ticks_for(symbol) > 0
+
+    def _chase_step(
+        self, broker: Broker, req: LegRequest, state: _LegState,
+        order: Order, current: float,
+    ) -> tuple[Order, float] | None:
+        """Move an unfilled chosen-limit order one step toward a fill.
+
+        A sell drops a tick, or straight to the bid if the market has fallen
+        further; a buy rises the same way. Never past
+        ``CHASE_MAX_TICKS_<SYMBOL>`` ticks from the price you chose. Returns
+        ``(order, limit)`` after a move, or ``None`` when it can go no further.
+        """
+        if state.remaining <= 0 or req.fixed_limit is None or not req.chase:
+            return None
+        tick = self.settings.tick_size
+        reach = self.settings.chase_max_ticks_for(req.symbol) * tick
+        try:
+            quote = self.fresh_quote(broker, req.symbol, allow_wide=True)
+        except QuoteError as exc:
+            state.chase_misses += 1
+            if state.chase_misses >= 3:
+                state.notes.append(f"stopped moving the price: {exc}")
+                return None
+            return order, current      # try again next interval
+        if req.side is Side.SELL:
+            bound = round_to_tick(req.fixed_limit - reach, tick)
+            target = max(bound, min(current - tick, quote.bid))
+            target = round_to_tick(target, tick, "up")
+            if target > current - tick / 2:
+                return None
+        else:
+            bound = round_to_tick(req.fixed_limit + reach, tick)
+            target = min(bound, max(current + tick, quote.ask))
+            target = round_to_tick(target, tick, "down")
+            if target < current + tick / 2:
+                return None
+            if self._affordable_quantity(req, state, target) < state.remaining:
+                state.notes.append(
+                    f"stopped at ${current:,.2f}: a higher price no longer fits "
+                    "the cash budget")
+                return None
+        try:
+            new_order = broker.replace_order(order.order_id, target)
+        except TradingError as exc:
+            # Usually it filled in the meantime; the next status read says.
+            state.notes.append(f"could not move the price to ${target:,.2f}: {exc}")
+            return None
+        if str(new_order.order_id) != str(order.order_id):
+            try:   # catch any shares the old order filled before the replace
+                state.record(broker.get_order_status(order.order_id))
+            except Exception:
+                pass
+        state.reprices += 1
+        state.record(new_order)
+        self._log(
+            A.ORDER_REPLACED, broker.name, previous_order_id=order.order_id,
+            order=new_order.to_dict(), chase=True, from_limit=current,
+            new_limit=target, chosen_limit=req.fixed_limit, attempt=state.reprices,
+        )
+        return new_order, target
 
     # --- repricing --------------------------------------------------------
 

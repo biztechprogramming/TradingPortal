@@ -2121,6 +2121,9 @@ const sharesHeld = (sym) => Object.values(window.__lastStatus?.brokers || {})
 
 /** Orders are priced in whole ticks of the order tick, not the ladder's. */
 const orderTick = () => Number(window.__lastStatus?.config?.tick_size) || 0.01;
+/** Furthest the CHASE box may move a price, in cents (CHASE_MAX_TICKS_<SYM>). */
+const chaseCents = (sym) =>
+  Number(window.__lastStatus?.config?.chase_max_ticks?.[sym] ?? 0) * orderTick() * 100;
 const fmtTick = (p) => (Number.isFinite(p) && p > 0 ? p.toFixed(2) : '');
 
 /**
@@ -2153,7 +2156,11 @@ function channelPrices(sym, side) {
 /** Cents past the ask (buy) or under the bid (sell) offered as fill-now picks. */
 const CHASE_CENTS = [1, 2, 3, 5, 10, 15, 20, 30, 50];
 
-function pickPrices(title, intro, legs, { allowAuto = false, start = {} } = {}) {
+// With offerChase, each leg has a CHASE box, unticked every time the picker
+// opens. Only a ticked one lets the server move that unfilled price toward
+// the market; the ticked symbols ride on the result as a non-enumerable
+// `chase` list, so the {SYM: price} shape is unchanged everywhere else.
+function pickPrices(title, intro, legs, { allowAuto = false, start = {}, offerChase = false } = {}) {
   const tick = orderTick();
   // A leg follows the market (its price box tracks the bid) until you touch
   // it: type, step, or click a chip or rung.
@@ -2203,6 +2210,13 @@ function pickPrices(title, intro, legs, { allowAuto = false, start = {} } = {}) 
           autocomplete="off" value="${fmtTick(marketDefault(leg.sym))}">
         <button class="small pick-step" data-sym="${esc(leg.sym)}" data-dir="1" title="Up one tick">+</button>
       </div>
+      ${offerChase ? `<label class="pick-chase-opt">
+        <input type="checkbox" class="pick-chase-on" data-sym="${esc(leg.sym)}">
+        <strong>CHASE ${esc(leg.sym)}</strong>
+        <span class="muted">if unfilled, move ${leg.side === 'BUY' ? 'up' : 'down'} toward the market,
+          a cent every 2s (or straight to the ${leg.side === 'BUY' ? 'ask' : 'bid'} if it is further), at most ${chaseCents(leg.sym) > 0 ? Math.round(chaseCents(leg.sym)) + '¢' : 'the configured limit'} from your price.
+          Unticked: your price never moves.</span>
+      </label>` : ''}
       <div class="pick-market" data-sym="${esc(leg.sym)}">${marketHtml(leg)}</div>
     </div>`).join('');
 
@@ -2224,6 +2238,8 @@ function pickPrices(title, intro, legs, { allowAuto = false, start = {} } = {}) 
       for (const leg of legs) out[leg.sym] = Number(input(leg.sym).value);
       return out;
     };
+    const chasing = () => legs.map((leg) => leg.sym).filter((sym) =>
+      $('modal-body').querySelector(`.pick-chase-on[data-sym="${CSS.escape(sym)}"]`)?.checked);
     const update = () => {
       const prices = read();
       for (const leg of legs) {
@@ -2243,7 +2259,8 @@ function pickPrices(title, intro, legs, { allowAuto = false, start = {} } = {}) 
         }
       }
       $('modal-confirm').textContent = legs.map((leg) =>
-        `${leg.side === 'BUY' ? 'Buy' : 'Sell'} ${leg.sym} ${prices[leg.sym] > 0 ? '@ ' + fmtTick(prices[leg.sym]) : ''}`)
+        `${leg.side === 'BUY' ? 'Buy' : 'Sell'} ${leg.sym} ${prices[leg.sym] > 0 ? '@ ' + fmtTick(prices[leg.sym]) : ''}`
+        + (chasing().includes(leg.sym) ? ' + CHASE' : ''))
         .join(' · ');
     };
     const set = (sym, price) => {
@@ -2335,6 +2352,7 @@ function pickPrices(title, intro, legs, { allowAuto = false, start = {} } = {}) 
       const prices = read();
       const missing = legs.find((leg) => !(prices[leg.sym] > 0));
       if (missing) { $('limit-error').textContent = `Enter a price for ${missing.sym}.`; return; }
+      if (offerChase) Object.defineProperty(prices, 'chase', { value: chasing() });
       close(prices);
     };
 
@@ -2346,6 +2364,9 @@ function pickPrices(title, intro, legs, { allowAuto = false, start = {} } = {}) 
       const stepBtn = e.target.closest('.pick-step');
       if (stepBtn) step(stepBtn.dataset.sym, Number(stepBtn.dataset.dir));
     };
+    for (const el of $('modal-body').querySelectorAll('.pick-chase-on')) {
+      el.addEventListener('change', update);
+    }
     for (const el of $('modal-body').querySelectorAll('.pick-input')) {
       el.addEventListener('input', () => { touched.add(el.dataset.sym); update(); });
       el.addEventListener('keydown', (e) => {
@@ -2371,7 +2392,7 @@ function pickPrices(title, intro, legs, { allowAuto = false, start = {} } = {}) 
  */
 async function askLimits(command) {
   const required = needsChosenLimit(command);
-  const opts = { allowAuto: !required };
+  const opts = { allowAuto: !required, offerChase: true };
   const how = required ? 'Extended hours: ' : '';
   if (command === 'GO_FLAT') {
     const held = [longSymbol, shortSymbol].filter(heldAnywhere);
@@ -2478,6 +2499,7 @@ async function sendCommand(command) {
   const limits = await askLimits(command);
   if (!limits) return;
   if (Object.keys(limits).length) body.limit_prices = limits;
+  if (limits.chase?.length) body.chase = limits.chase;
   setBusy(true);
   runningCommand = { command, limits, startedAt: Date.now() };
   // Show the orders as soon as they are in, not on the next 10s tick.

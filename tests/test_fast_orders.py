@@ -15,6 +15,7 @@ from tests.conftest import make_broker, make_settings
 
 
 def _settings(tmp_path, **kw):
+    kw.setdefault("chase_interval_seconds", 0.01)
     kw.setdefault("order_fill_timeout_seconds", 2.0)
     return make_settings(tmp_path, health_check_interval_seconds=0, **kw)
 
@@ -126,10 +127,73 @@ def test_pool_threads_carry_the_mark():
     assert out == [True]
 
 
-# --- 4. a chosen price is never moved ---------------------------------------
+# --- 4. an unfilled chosen price moves only if you tick CHASE ---------------------
 
-def test_your_price_is_placed_exactly_and_never_moved(tmp_path, audit):
-    s = _settings(tmp_path)
+def test_unfilled_sell_steps_down_to_the_bid_and_fills(tmp_path):
+    s = _settings(tmp_path, chase_max_ticks_by_symbol={"PSQ": 5.0})
+    b = make_broker(s, "a", positions={"PSQ": 100}, psq_bid=27.27, psq_ask=27.28)
+    svc = TradingService(s, brokers={"a": b})
+    r = svc.execute(Command.GO_FLAT, limit_prices={"PSQ": 27.31},
+                    chase=["PSQ"]).results[0]
+    assert r.ok, r.errors
+    (fill,) = r.fills
+    assert fill.complete and fill.average_price == 27.27
+    assert b.get_position("PSQ") is None or b.get_position("PSQ").quantity == 0
+
+
+def test_chase_never_goes_past_the_limit_you_set(tmp_path):
+    s = _settings(tmp_path, chase_max_ticks_by_symbol={"PSQ": 3.0})
+    b = make_broker(s, "a", positions={"PSQ": 100}, psq_bid=27.00, psq_ask=27.01)
+    svc = TradingService(s, brokers={"a": b})
+    r = svc.execute(Command.GO_FLAT, limit_prices={"PSQ": 27.31},
+                    chase=["PSQ"]).results[0]
+    assert r.ok, r.errors
+    working = [o for o in b._orders.values() if o.state.is_open]
+    assert [o.limit_price for o in working] == [27.28]   # 3 cents, no further
+    assert "working at $27.28" in " ".join(r.warnings)
+    assert b.get_position("PSQ").quantity == 100
+
+
+def test_chase_steps_a_tick_when_the_bid_has_not_moved(tmp_path, audit):
+    s = _settings(tmp_path, chase_max_ticks_by_symbol={"PSQ": 5.0})
+    b = make_broker(s, "a", positions={"PSQ": 100},
+                    sim=SimulationConfig(never_fill=True),
+                    psq_bid=27.31, psq_ask=27.32)
+    engine = ExecutionEngine(s, audit, "c1")
+    fill = engine.place_resting_leg(b, LegRequest(
+        symbol="PSQ", side=Side.SELL, quantity=100, position_quantity=100,
+        fixed_limit=27.31, chase=True))
+    prices = [p for _, p in b.replaced_orders]
+    assert prices == [27.30, 27.29, 27.28, 27.27, 27.26]
+    assert fill.working_limit == 27.26
+
+
+def test_buy_chase_stops_when_the_budget_runs_out(tmp_path, audit):
+    s = _settings(tmp_path, chase_max_ticks_by_symbol={"QQQ": 10.0})
+    b = make_broker(s, "a", sim=SimulationConfig(never_fill=True),
+                    qqq_bid=500.00, qqq_ask=500.04)
+    engine = ExecutionEngine(s, audit, "c1")
+    fill = engine.place_resting_leg(b, LegRequest(
+        symbol="QQQ", side=Side.BUY, quantity=10, budget=10 * 500.04,
+        fixed_limit=500.00, chase=True))
+    # straight to the ask; a cent more would not fit the budget
+    assert [p for _, p in b.replaced_orders] == [500.04]
+    assert fill.working_limit == 500.04
+    assert "cash budget" in " ".join(fill.notes)
+
+
+def test_chase_off_places_your_price_exactly(tmp_path):
+    s = _settings(tmp_path, chase_max_ticks_by_symbol={"PSQ": 0.0})
+    b = make_broker(s, "a", positions={"PSQ": 100}, psq_bid=27.27, psq_ask=27.28)
+    svc = TradingService(s, brokers={"a": b})
+    r = svc.execute(Command.GO_FLAT, limit_prices={"PSQ": 27.31}).results[0]
+    assert r.ok, r.errors
+    assert [o.limit_price for o in b._orders.values()] == [27.31]
+
+
+def test_without_the_chase_box_your_price_never_moves(tmp_path, audit):
+    # 2026-12-15: a GO FLAT at 28.78 was moved to 28.73 without being asked.
+    s = _settings(tmp_path, chase_max_ticks_by_symbol={"PSQ": 5.0})
     b = make_broker(s, "a", positions={"PSQ": 100},
                     sim=SimulationConfig(never_fill=True),
                     psq_bid=28.72, psq_ask=28.73)
@@ -138,14 +202,23 @@ def test_your_price_is_placed_exactly_and_never_moved(tmp_path, audit):
         symbol="PSQ", side=Side.SELL, quantity=100, position_quantity=100,
         fixed_limit=28.78))
     assert b.replaced_orders == []
-    assert [o.limit_price for o in b._orders.values()] == [28.78]
     assert fill.working_limit == 28.78
 
 
-def test_go_flat_places_your_price_exactly(tmp_path):
-    s = _settings(tmp_path)
-    b = make_broker(s, "a", positions={"PSQ": 100}, psq_bid=27.27, psq_ask=27.28)
+def test_go_flat_without_chase_places_your_price_exactly(tmp_path):
+    s = _settings(tmp_path, chase_max_ticks_by_symbol={"PSQ": 5.0})
+    b = make_broker(s, "a", positions={"PSQ": 100}, psq_bid=28.72, psq_ask=28.73)
     svc = TradingService(s, brokers={"a": b})
-    r = svc.execute(Command.GO_FLAT, limit_prices={"PSQ": 27.31}).results[0]
+    r = svc.execute(Command.GO_FLAT, limit_prices={"PSQ": 28.78}).results[0]
     assert r.ok, r.errors
-    assert [o.limit_price for o in b._orders.values()] == [27.31]
+    assert [o.limit_price for o in b._orders.values()] == [28.78]
+
+
+def test_chase_box_for_one_symbol_does_not_chase_the_other(tmp_path):
+    s = _settings(tmp_path, chase_max_ticks_by_symbol={"PSQ": 5.0})
+    b = make_broker(s, "a", positions={"PSQ": 100}, psq_bid=28.72, psq_ask=28.73)
+    svc = TradingService(s, brokers={"a": b})
+    r = svc.execute(Command.GO_FLAT, limit_prices={"PSQ": 28.78},
+                    chase=["QQQ"]).results[0]
+    assert r.ok, r.errors
+    assert [o.limit_price for o in b._orders.values()] == [28.78]

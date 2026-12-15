@@ -547,6 +547,9 @@ button.danger { background: var(--red); border-color: var(--red); color: #fff; }
 .pick-auto { margin-top: 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; }
 .pick-sub { margin-top: 10px; font-size: 12px; }
 .pick-chase { border-color: #5a4a2a; }
+.pick-chase-opt { display: flex; gap: 6px; align-items: baseline; margin: 6px 0; cursor: pointer; }
+.pick-chase-opt input { margin: 0; }
+.pick-chase-opt:has(input:checked) strong { color: #e0a030; }
 .pick-on, .pick-chip.pick-on { border-color: var(--blue); background: #1b2a3b; }
 
 .order-actions { white-space: nowrap; text-align: right; }

@@ -560,3 +560,6 @@ button.danger { background: var(--red); border-color: var(--red); color: #fff; }
 .fund-plan .num { text-align: right; white-space: nowrap; }
 .fund-notes { margin: 8px 0 0; padding-left: 18px; font-size: 0.9em; }
 .modal-box.modal-plan { max-width: 720px; max-height: 90vh; overflow-y: auto; }
+
+.study-link { font-size: 13px; font-weight: 400; margin-left: 10px; color: var(--blue); text-decoration: none; }
+.study-link:hover { text-decoration: underline; }

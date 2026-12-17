@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>3. All timeframes at one moment</title>
+<style>
+  body { font: 15px/1.55 system-ui, sans-serif; max-width: 1000px; margin: 30px auto; padding: 0 20px; color: #1d1d1f; background: #fafafa; }
+  nav a { margin-right: 14px; color: #2563eb; }
+  h1 { font-size: 24px; margin: 18px 0 4px; }
+  .note { background: #fff8e1; border: 1px solid #f0d58a; padding: 8px 12px; border-radius: 8px; font-size: 14px; }
+  .controls button { border: 1px solid #bbb; background: #fff; border-radius: 6px; padding: 5px 12px; cursor: pointer; font: inherit; font-size: 14px; margin: 0 6px 6px 0; }
+  .controls button.on { background: #2563eb; color: #fff; border-color: #2563eb; }
+  .desc { margin: 6px 0 14px; color: #333; }
+  .stack { background: #fff; border: 1px solid #ddd; border-radius: 10px; padding: 14px 16px; }
+  .row { display: grid; grid-template-columns: 54px 420px 46px 130px 1fr; align-items: center; gap: 12px; height: 44px; border-bottom: 1px solid #f0f0f0; }
+  .row:last-child { border-bottom: 0; }
+  .tf { font-weight: 700; font-size: 16px; }
+  .group { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: #666; margin: 10px 0 2px; }
+  .gauge { position: relative; height: 22px; }
+  .gauge .z { position: absolute; top: 0; bottom: 0; }
+  .gauge .tick { position: absolute; top: -2px; bottom: -2px; width: 1px; background: #888; }
+  .gauge .dot { position: absolute; top: 3px; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%; background: #111; border: 2px solid #fff; box-shadow: 0 0 0 1px #111; }
+  .arrow { font-size: 20px; text-align: center; }
+  .slope { font-size: 13px; }
+  .missing { color: #b45309; font-size: 13px; }
+  .row.nodata .gauge, .row.nodata .arrow, .row.nodata .slope { opacity: .25; }
+  .scale { display: grid; grid-template-columns: 54px 420px; gap: 12px; font-size: 11px; color: #666; }
+  .scale div:last-child { display: flex; justify-content: space-between; }
+  .read { background: #eef4ff; border: 1px solid #c7d7fe; border-radius: 10px; padding: 10px 14px; margin-top: 14px; }
+</style>
+</head>
+<body>
+<nav><a href="index.html">Overview</a><a href="2-state-grid.html">← State grid</a><a href="4-measuring.html">Next: finding which timeframe matters →</a></nav>
+<h1>3. All timeframes at one moment</h1>
+<p>Page 2 looks at one timeframe at a time. On a real chart you look at several together: the weekly is in an uptrend, the daily pulled back to the middle line, and now the hourly is turning up. This page shows a single moment with all nine timeframes stacked, each reduced to its position, direction and tilt.</p>
+<p class="note"><b>Example scenarios</b>, not real readings. Pick one:</p>
+<div class="controls" id="sc"></div>
+<div class="desc" id="desc"></div>
+
+<div class="stack">
+  <div class="scale"><div></div><div><span>−2</span><span>lower band −1</span><span>mid 0</span><span>upper band +1</span><span>+2</span></div></div>
+  <div id="rows"></div>
+</div>
+<div class="read" id="read"></div>
+
+<h3>Why stack them</h3>
+<ul>
+  <li><b>Higher timeframes = regime.</b> Monthly, weekly and daily change slowly. They describe the tide: trending up, trending down, or going sideways.</li>
+  <li><b>Lower timeframes = trigger.</b> The hourly and shorter charts change bar by bar. They describe the wave you'd actually act on.</li>
+  <li>The question then becomes: <i>does the same hourly signal pay differently depending on the regime above it?</i> That's a pairing of one higher and one lower timeframe. That's a few hundred combinations, not trillions.</li>
+  <li><span class="missing">Grayed-out rows</span>: we only store hourly and daily bars. 2h and 4h can be built from hourly bars, and W and M from daily bars. 5m, 15m and 30m would need minute data, and the broker only keeps a few months of that.</li>
+</ul>
+
+<script>
+const TF = [
+  { tf: 'M', g: 'Regime' }, { tf: 'W' }, { tf: 'D' },
+  { tf: '4h', g: 'Setup' }, { tf: '2h' }, { tf: '1h' },
+  { tf: '30m', g: 'Trigger', nodata: true }, { tf: '15m', nodata: true }, { tf: '5m', nodata: true }];
+const SC = {
+  'Pullback in an uptrend': {
+    desc: 'The big picture is up. The daily has pulled back to its middle line, and the hourly is starting to turn back up from its lower half.',
+    s: [[0.7, '▲', 'up'], [0.5, '▶', 'up'], [0.05, '▼', 'up'], [-0.6, '▼', 'flat'], [-0.8, '▶', 'down'], [-0.4, '▲', 'down'], [-0.1, '▲', 'flat'], [0.3, '▲', 'up'], [0.9, '▲', 'up']],
+    read: 'The regime says up, the setup says pulled back, and the trigger says turning up. The study tests whether this mix has actually been followed by gains more often than normal.' },
+  'Stretched at the top': {
+    desc: 'Every timeframe sits at or above its upper band. Is that strength that keeps going, or an overreach that snaps back?',
+    s: [[1.1, '▲', 'up'], [1.3, '▲', 'up'], [1.6, '▲', 'up'], [1.4, '▶', 'up'], [1.2, '▼', 'up'], [0.9, '▼', 'flat'], [0.6, '▼', 'flat'], [0.4, '▼', 'down'], [0.2, '▼', 'down']],
+    read: 'Everything is stretched high, but the lower timeframes have started falling. On the chart that looks like a top forming. The data answers whether, historically, it was a top or just a pause.' },
+  'Timeframes disagree': {
+    desc: 'Monthly up, weekly sideways, daily down. The kind of mixed picture that is hardest to read by eye.',
+    s: [[0.5, '▶', 'up'], [-0.1, '▶', 'flat'], [-0.9, '▼', 'down'], [-1.3, '▼', 'down'], [-1.1, '▶', 'down'], [-0.6, '▲', 'flat'], [-0.2, '▲', 'flat'], [0.1, '▶', 'up'], [-0.3, '▼', 'flat']],
+    read: 'When timeframes disagree, the study shows which one has usually "won": did price follow the monthly or the daily? The answer to that across many cases is exactly "how much does each timeframe matter".' },
+};
+let cur = Object.keys(SC)[0];
+const ZB = [[-2, -1, '#c62828'], [-1, -0.2, '#f3a6a6'], [-0.2, 0.2, '#d4d4d4'], [0.2, 1, '#86d19a'], [1, 2, '#15803d']];
+const pos = (z) => (Math.max(-2, Math.min(2, z)) + 2) / 4 * 100;
+function render() {
+  document.getElementById('sc').innerHTML = Object.keys(SC).map((k) => `<button class="${k === cur ? 'on' : ''}">${k}</button>`).join('');
+  document.querySelectorAll('#sc button').forEach((b) => b.onclick = () => { cur = b.textContent; render(); });
+  const sc = SC[cur];
+  document.getElementById('desc').textContent = sc.desc;
+  document.getElementById('read').innerHTML = '<b>Reading this moment:</b> ' + sc.read;
+  document.getElementById('rows').innerHTML = TF.map((t, i) => {
+    const [z, dir, slope] = sc.s[i];
+    const zones = ZB.map(([a, b, c]) => `<div class="z" style="left:${pos(a)}%;width:${pos(b) - pos(a)}%;background:${c};opacity:.45"></div>`).join('');
+    const ticks = [-1, 0, 1].map((v) => `<div class="tick" style="left:${pos(v)}%"></div>`).join('');
+    const ac = dir === '▲' ? '#15803d' : dir === '▼' ? '#c62828' : '#888';
+    const sl = { up: '↗ channel up', flat: '→ channel flat', down: '↘ channel down' }[slope];
+    return (t.g ? `<div class="group">${t.g}</div>` : '') +
+      `<div class="row ${t.nodata ? 'nodata' : ''}"><div class="tf">${t.tf}</div>
+        <div class="gauge">${zones}${ticks}<div class="dot" style="left:${pos(z)}%"></div></div>
+        <div class="arrow" style="color:${ac}">${dir}</div><div class="slope">${sl}</div>
+        <div class="missing">${t.nodata ? 'no stored data (needs minute bars)' : ''}</div></div>`;
+  }).join('');
+}
+render();
+</script>
+</body>
+</html>

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Keltner zones — every timeframe</title>
+<link rel="stylesheet" href="/styles.css">
+<style>
+  main { max-width: 1320px; }
+  .study-top { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+  .study-top h1 { font-size: 22px; margin: 0; }
+  .study-top a { color: var(--blue); text-decoration: none; font-size: 14px; }
+  .controls { display: flex; gap: 20px; flex-wrap: wrap; align-items: center; margin: 10px 0; font-size: 14px; color: var(--muted); }
+  .controls button { border: 1px solid var(--line); background: var(--panel-2); color: var(--text); border-radius: 6px; padding: 3px 10px; cursor: pointer; font: inherit; font-size: 13px; }
+  .controls button.on { background: var(--blue); border-color: var(--blue); color: #fff; }
+  .controls input[type=range] { width: 320px; vertical-align: middle; }
+  .legend { font-size: 13px; display: flex; gap: 14px; flex-wrap: wrap; margin: 6px 0; color: var(--muted); }
+  .sw { display: inline-block; width: 11px; height: 11px; border-radius: 2px; vertical-align: -1px; margin-right: 5px; }
+  .host { position: relative; }
+  .host svg { display: block; width: 100%; height: auto; user-select: none; }
+  .tip { position: absolute; pointer-events: none; background: #05070a; border: 1px solid var(--line); color: var(--text); font-size: 12.5px; padding: 8px 10px; border-radius: 6px; display: none; z-index: 2; }
+  .tip table { border-collapse: collapse; } .tip td { padding: 1px 6px; white-space: nowrap; }
+  .snap-row { display: grid; grid-template-columns: 48px 420px 60px 46px 140px 1fr; align-items: center; gap: 12px; height: 34px; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+  .snap-row:last-child { border-bottom: 0; }
+  .snap-tf { font-weight: 700; font-size: 15px; }
+  .gauge { position: relative; height: 18px; }
+  .gauge .z { position: absolute; top: 0; bottom: 0; opacity: .5; }
+  .gauge .tick { position: absolute; top: -2px; bottom: -2px; width: 1px; background: var(--muted); }
+  .gauge .dot { position: absolute; top: 2px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: var(--text); border: 2px solid var(--bg); }
+  .snap-group { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); margin-top: 8px; }
+  .nodata { opacity: .35; }
+  .grids { display: flex; gap: 14px; flex-wrap: wrap; }
+  .grids table { border-collapse: collapse; }
+  .grids td, .grids th { width: 92px; height: 54px; text-align: center; font-size: 12px; border: 2px solid var(--panel); }
+  .grids th { background: var(--panel-2); font-weight: 600; }
+  .grids th.row { width: 100px; text-align: right; padding-right: 8px; }
+  .grids td .ret { font-size: 14.5px; font-weight: 650; }
+  .grids td .n { opacity: .75; }
+  .grids td.thin { background: repeating-linear-gradient(45deg, #1b2027, #1b2027 4px, #222831 4px, #222831 8px); color: var(--muted); }
+  .grids h3 { margin: 0 0 6px; font-size: 14px; }
+  .scalebar { width: 220px; height: 12px; border-radius: 3px; background: linear-gradient(90deg,#b91c1c,#5a2a2a,#2a2f36,#1f5a3a,#16a34a); }
+  .muted-note { color: var(--muted); font-size: 13px; }
+  #token-box { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <div class="study-top">
+    <h1>Keltner zones, every timeframe</h1>
+    <a href="/">← Dashboard</a>
+    <span class="controls" style="margin:0">Symbol: <span id="symbols"></span></span>
+    <span id="status" class="muted-note">loading…</span>
+  </div>
+  <div id="token-box" class="panel">
+    API token: <input id="token-input" type="password"> <button id="token-save">Save</button>
+  </div>
+
+  <section class="panel">
+    <div class="panel-head"><h2>Zones over time</h2></div>
+    <div class="controls">
+      <div>Window: <span id="win"></span></div>
+      <div>Move back in time: <button id="back">◀</button> <input type="range" id="pan"> <button id="fwd">▶</button> <span id="panlabel"></span></div>
+    </div>
+    <div class="legend">
+      <span><span class="sw" style="background:#15803d"></span>Above upper</span>
+      <span><span class="sw" style="background:#86d19a"></span>Upper half</span>
+      <span><span class="sw" style="background:#8a929c"></span>At middle</span>
+      <span><span class="sw" style="background:#f3a6a6"></span>Lower half</span>
+      <span><span class="sw" style="background:#c62828"></span>Below lower</span>
+      <span>· bar under each row = direction: <b style="color:#4ade80">rising</b> · <b>flat</b> · <b style="color:#f87171">falling</b></span>
+    </div>
+    <p class="muted-note">Each row shows its timeframe's <b>last finished bar</b>. Hover to read every timeframe at once, click to pin a moment, and click a timeframe's name to chart it on top.</p>
+    <div class="host" id="zones-host"><svg id="zones"></svg><div class="tip" id="tip"></div></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><h2>All timeframes at <span id="snap-when">the latest bar</span></h2></div>
+    <div id="snapshot"></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><h2>What followed each state</h2></div>
+    <p class="muted-note">Every regular-session hour in the history counts as one sample. Each cell shows the average return over the chosen horizon after price was in that state, <b>minus the average over all samples</b> (0 = nothing special), plus how often it was up. The count is distinct trading days. Cells with fewer than 30 days are hatched.</p>
+    <div class="controls">
+      <div>Timeframe: <span id="h-tf"></span></div>
+      <div>Return over the next: <span id="h-hz"></span></div>
+      <div>Years: <span id="h-period"></span></div>
+    </div>
+    <div class="legend"><span>below average</span><div class="scalebar"></div><span>above average</span> <span id="h-base"></span></div>
+    <div class="grids" id="grids"><div class="muted-note">loading…</div></div>
+  </section>
+</main>
+<script src="/study.js"></script>
+<script src="/study-heat.js"></script>
+</body>
+</html>

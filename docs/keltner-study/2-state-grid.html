@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>2. What one timeframe's results would look like</title>
+<style>
+  body { font: 15px/1.55 system-ui, sans-serif; max-width: 1060px; margin: 30px auto; padding: 0 20px; color: #1d1d1f; background: #fafafa; }
+  nav a { margin-right: 14px; color: #2563eb; }
+  h1 { font-size: 24px; margin: 18px 0 4px; }
+  .note { background: #fff8e1; border: 1px solid #f0d58a; padding: 8px 12px; border-radius: 8px; font-size: 14px; }
+  .controls { margin: 14px 0; display: flex; gap: 18px; flex-wrap: wrap; align-items: center; }
+  .controls button { border: 1px solid #bbb; background: #fff; border-radius: 6px; padding: 4px 10px; cursor: pointer; font: inherit; font-size: 13px; }
+  .controls button.on { background: #2563eb; color: #fff; border-color: #2563eb; }
+  .grids { display: flex; gap: 16px; flex-wrap: wrap; }
+  .grid { background: #fff; border: 1px solid #ddd; border-radius: 10px; padding: 10px; }
+  .grid h3 { margin: 0 0 8px; font-size: 15px; }
+  table { border-collapse: collapse; }
+  td, th { width: 88px; height: 56px; text-align: center; font-size: 12px; border: 2px solid #fff; }
+  th { background: #f1f1f1; font-weight: 600; }
+  th.row { width: 100px; text-align: right; padding-right: 8px; }
+  td .ret { font-size: 15px; font-weight: 650; }
+  td .n { color: #333; opacity: .75; }
+  td.thin { background: repeating-linear-gradient(45deg,#eee,#eee 4px,#f8f8f8 4px,#f8f8f8 8px) !important; color: #999; }
+  .legend { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+  .bar { width: 220px; height: 12px; background: linear-gradient(90deg,#b91c1c,#fca5a5,#f5f5f5,#86efac,#15803d); border-radius: 3px; }
+</style>
+</head>
+<body>
+<nav><a href="index.html">Overview</a><a href="1-chart-to-numbers.html">← Chart to numbers</a><a href="3-timeframe-stack.html">Next: timeframe stack →</a></nav>
+<h1>2. What one timeframe's results would look like</h1>
+<p>For one timeframe, find every time price was in a given state, then average what happened next. Each cell shows the <b>average return that followed, minus the normal average return</b>, so 0 means "nothing special" and anything far from 0 is worth a look. The small number is how many times that state occurred. Cells with too few cases are hatched out because they can't be trusted.</p>
+<p class="note"><b>Made-up numbers</b>, only to show the layout. The real version would come from the stored QQQ bars.</p>
+
+<div class="controls">
+  <div>Timeframe: <span id="tf"></span></div>
+  <div>Return measured over the next: <span id="hz"></span></div>
+</div>
+<div class="legend"><span>below normal</span><div class="bar"></div><span>above normal</span> · <span style="opacity:.7">hatched = fewer than 30 cases</span></div>
+<div class="grids" id="grids"></div>
+
+<h3>How to read it</h3>
+<ul>
+  <li><b>Rows</b> are where price was in the channel. <b>Columns</b> are which way it was heading. The <b>three panels</b> are the channel's own tilt.</li>
+  <li>Example question it answers: "On the daily chart, when price is in the upper half, still rising, and the channel tilts up, does the next week beat a normal week?" That's one cell.</li>
+  <li>A real effect usually shows up as a <b>pattern across neighboring cells</b> (for example the whole ▼ column going red), not as one bright cell by itself. A lone bright cell with a small count is usually luck.</li>
+  <li>Switch timeframes: one with grids that are mostly pale is telling you little. One with strong, consistent colors is where the signal is.</li>
+</ul>
+
+<script>
+const TFS = ['5m', '15m', '30m', '1h', '2h', '4h', 'D', 'W', 'M'];
+const HZ = ['1 hour', '1 day', '1 week'];
+const ZONES = ['Above upper', 'Upper half', 'At middle', 'Lower half', 'Below lower'];
+const DIRS = ['▲ rising', '▶ flat', '▼ falling'];
+const SLOPES = ['Channel tilted up', 'Channel flat', 'Channel tilted down'];
+let tf = 'D', hz = '1 day';
+function rng(seed) { return () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }; }
+function hash(s) { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; }
+// fake but structured: momentum in up-channels, mean reversion at extremes, stronger on some timeframes
+function cell(ti, hi, si, zi, di) {
+  const r = rng(hash(tf + hz + si + zi + di));
+  const strength = [0.2, 0.3, 0.4, 0.6, 0.7, 0.9, 1, 0.8, 0.5][ti];
+  const scale = [0.03, 0.25, 0.8][hi];
+  const trend = (1 - si) * 0.5;
+  const mom = (1 - di) * 0.35;
+  const revert = (zi === 0 && di === 0 ? -0.5 : 0) + (zi === 4 && di === 0 ? 0.6 : 0);
+  const v = (trend + mom + revert) * strength * scale + (r() - 0.5) * scale * 0.6;
+  const shares = [0.06, 0.3, 0.28, 0.3, 0.06][zi] * [0.35, 0.3, 0.35][di] * [0.35, 0.3, 0.35][si];
+  const total = [9000, 3000, 1500, 7000, 3500, 1800, 10000, 2000, 470][ti];
+  return { v, n: Math.round(total * shares * (0.6 + r() * 0.8)) };
+}
+function color(v, max) {
+  const t = Math.max(-1, Math.min(1, v / max));
+  const mix = (a, b, k) => a.map((x, i) => Math.round(x + (b[i] - x) * k));
+  const c = t >= 0 ? mix([245, 245, 245], [21, 128, 61], t) : mix([245, 245, 245], [185, 28, 28], -t);
+  return { bg: `rgb(${c})`, fg: Math.abs(t) > 0.55 ? '#fff' : '#111' };
+}
+function buttons(id, list, cur, set) {
+  document.getElementById(id).innerHTML = list.map((v) => `<button class="${v === cur ? 'on' : ''}" data-v="${v}">${v}</button>`).join(' ');
+  document.querySelectorAll(`#${id} button`).forEach((b) => b.onclick = () => { set(b.dataset.v); render(); });
+}
+function render() {
+  buttons('tf', TFS, tf, (v) => tf = v);
+  buttons('hz', HZ, hz, (v) => hz = v);
+  const ti = TFS.indexOf(tf), hi = HZ.indexOf(hz), max = [0.03, 0.25, 0.8][hi];
+  document.getElementById('grids').innerHTML = SLOPES.map((sl, si) => {
+    let h = `<div class="grid"><h3>${sl}</h3><table><tr><th></th>${DIRS.map((d) => `<th>${d}</th>`).join('')}</tr>`;
+    ZONES.forEach((z, zi) => {
+      h += `<tr><th class="row">${z}</th>`;
+      DIRS.forEach((d, di) => {
+        const c = cell(ti, hi, si, zi, di);
+        if (c.n < 30) { h += `<td class="thin">n=${c.n}</td>`; return; }
+        const col = color(c.v, max);
+        h += `<td style="background:${col.bg};color:${col.fg}" title="${tf} · ${z} · ${d} · ${sl}\nnext ${hz}: ${(c.v >= 0 ? '+' : '') + c.v.toFixed(2)}% vs normal\n${c.n} cases"><div class="ret">${(c.v >= 0 ? '+' : '') + c.v.toFixed(2)}%</div><div class="n">n=${c.n}</div></td>`;
+      });
+      h += '</tr>';
+    });
+    return h + '</table></div>';
+  }).join('');
+}
+render();
+</script>
+</body>
+</html>

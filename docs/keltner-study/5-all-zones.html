@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>5. Every timeframe's zones at once</title>
+<style>
+  body { font: 15px/1.55 system-ui, sans-serif; max-width: 1240px; margin: 24px auto; padding: 0 20px; color: #1d1d1f; background: #fafafa; }
+  nav a { margin-right: 14px; color: #2563eb; }
+  h1 { font-size: 24px; margin: 14px 0 4px; }
+  .note { background: #fff8e1; border: 1px solid #f0d58a; padding: 8px 12px; border-radius: 8px; font-size: 14px; }
+  .controls { display: flex; gap: 22px; flex-wrap: wrap; align-items: center; margin: 12px 0; font-size: 14px; }
+  .controls button { border: 1px solid #bbb; background: #fff; border-radius: 6px; padding: 3px 10px; cursor: pointer; font: inherit; font-size: 13px; }
+  .controls button.on { background: #2563eb; color: #fff; border-color: #2563eb; }
+  .panel { background: #fff; border: 1px solid #ddd; border-radius: 10px; padding: 8px; position: relative; }
+  svg { display: block; width: 100%; height: auto; user-select: none; }
+  #tip { position: absolute; pointer-events: none; background: #111; color: #fff; font-size: 12.5px; padding: 8px 10px; border-radius: 6px; display: none; }
+  #tip table { border-collapse: collapse; }
+  #tip td { padding: 1px 6px; white-space: nowrap; }
+  .sw { display: inline-block; width: 11px; height: 11px; border-radius: 2px; vertical-align: -1px; margin-right: 5px; }
+  .legend { font-size: 13px; display: flex; gap: 14px; flex-wrap: wrap; margin: 8px 0; }
+  input[type=range] { width: 260px; vertical-align: middle; }
+  .rowlabel { cursor: pointer; }
+</style>
+</head>
+<body>
+<nav><a href="index.html">Overview</a><a href="1-chart-to-numbers.html">← Chart to numbers</a></nav>
+<h1>5. Every timeframe's zones at once</h1>
+<p>Each row is the zone strip from page 1 for one timeframe, and all the rows share the same time axis. Reading down a column shows what every chart says at that moment. <b>Hover</b> to see all nine readings. <b>Click a timeframe name</b> to draw that timeframe's candles and Keltner channel on the price chart.</p>
+<p class="note"><b>Example price data</b>, a made-up 5-minute series of about 5 years of regular-session bars that every other timeframe is built from. It isn't QQQ. Each row shows the timeframe's <b>last finished bar</b>, so the monthly row only changes when a month closes.</p>
+
+<div class="controls">
+  <div>Window: <span id="win"></span></div>
+  <div>Move back in time: <input type="range" id="pan"> <span id="panlabel"></span></div>
+</div>
+<div class="legend">
+  <span><span class="sw" style="background:#15803d"></span>Above upper</span>
+  <span><span class="sw" style="background:#86d19a"></span>Upper half</span>
+  <span><span class="sw" style="background:#c8c8c8"></span>At middle</span>
+  <span><span class="sw" style="background:#f3a6a6"></span>Lower half</span>
+  <span><span class="sw" style="background:#c62828"></span>Below lower</span>
+  <span style="margin-left:10px">Thin bar under each row = direction: <b style="color:#15803d">rising</b> · <b style="color:#999">flat</b> · <b style="color:#c62828">falling</b></span>
+</div>
+<div class="panel" id="wrap"><svg id="svg"></svg><div id="tip"></div></div>
+
+<script>
+// ---------- example 5-minute data ----------
+function rng(seed) { return () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }; }
+const r = rng(2024);
+const gauss = () => { let u = 0; while (!u) u = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * r()); };
+const BPD = 78, ND = 1300;                 // 78 five-minute bars per 9:30–4:00 session
+const days = [];
+for (let d = Date.UTC(2021, 0, 4); days.length < ND; d += 86400000) {
+  const wd = new Date(d).getUTCDay(); if (wd > 0 && wd < 6) days.push(new Date(d));
+}
+const base = [];
+let p = 300, mu = 0;
+for (let di = 0; di < ND; di++) {
+  if (di % 50 === 0) mu = (r() - 0.43) * 0.00007;
+  p *= Math.exp(gauss() * 0.004);          // overnight gap
+  for (let k = 0; k < BPD; k++) {
+    const o = p, c = o * Math.exp(mu + gauss() * 0.0013);
+    base.push({ o, c, h: Math.max(o, c) * (1 + Math.abs(gauss()) * 0.0005), l: Math.min(o, c) * (1 - Math.abs(gauss()) * 0.0005) });
+    p = c;
+  }
+}
+// ---------- build every timeframe from the 5-minute bars ----------
+const MON0 = days[0].getTime();
+const TFS = [
+  ['M', (i) => { const d = days[Math.floor(i / BPD)]; return d.getUTCFullYear() * 12 + d.getUTCMonth(); }],
+  ['W', (i) => Math.floor((days[Math.floor(i / BPD)].getTime() - MON0) / (7 * 86400000))],
+  ['D', (i) => Math.floor(i / BPD)],
+  ['4h', (i) => Math.floor(i / BPD) * 100 + Math.floor((i % BPD) / 48)],
+  ['2h', (i) => Math.floor(i / BPD) * 100 + Math.floor((i % BPD) / 24)],
+  ['1h', (i) => Math.floor(i / BPD) * 100 + Math.floor((i % BPD) / 12)],
+  ['30m', (i) => Math.floor(i / BPD) * 100 + Math.floor((i % BPD) / 6)],
+  ['15m', (i) => Math.floor(i / BPD) * 100 + Math.floor((i % BPD) / 3)],
+  ['5m', (i) => i],
+];
+const ZCOL = ['#15803d', '#86d19a', '#c8c8c8', '#f3a6a6', '#c62828'];
+const ZNAME = ['Above upper', 'Upper half', 'At middle', 'Lower half', 'Below lower'];
+const zoneOf = (z) => z > 1 ? 0 : z > 0.2 ? 1 : z >= -0.2 ? 2 : z >= -1 ? 3 : 4;
+const series = {};
+for (const [tf, key] of TFS) {
+  const bars = [];
+  let cur = null, ck = null;
+  base.forEach((b, i) => {
+    const k = key(i);
+    if (k !== ck) { cur = { o: b.o, h: b.h, l: b.l, c: b.c, s: i, e: i }; bars.push(cur); ck = k; }
+    else { cur.h = Math.max(cur.h, b.h); cur.l = Math.min(cur.l, b.l); cur.c = b.c; cur.e = i; }
+  });
+  // Keltner: SMA 20 of close ± 1.5 × SMA 20 of true range (same as the dashboard)
+  let cs = 0, ts = 0; const trs = [];
+  bars.forEach((b, i) => {
+    const pc = i ? bars[i - 1].c : b.c;
+    const tr = Math.max(b.h - b.l, Math.abs(b.h - pc), Math.abs(b.l - pc));
+    trs.push(tr); cs += b.c; ts += tr;
+    if (i >= 20) { cs -= bars[i - 20].c; ts -= trs[i - 20]; }
+    if (i < 19) return;
+    b.mid = cs / 20; b.atr = ts / 20; b.up = b.mid + 1.5 * b.atr; b.lo = b.mid - 1.5 * b.atr;
+    b.z = (b.c - b.mid) / (b.up - b.mid); b.zone = zoneOf(b.z);
+    if (i >= 22 && bars[i - 3].z !== undefined) { const d = b.z - bars[i - 3].z; b.dir = d > 0.3 ? 1 : d < -0.3 ? -1 : 0; }
+    if (bars[i - 5] && bars[i - 5].mid !== undefined) { const s = (b.mid - bars[i - 5].mid) / b.atr; b.slope = s > 0.5 ? 1 : s < -0.5 ? -1 : 0; }
+  });
+  series[tf] = bars;
+}
+/** The last bar of `tf` that had finished by 5-minute bar t. */
+function finishedAt(tf, t) {
+  const a = series[tf]; let lo = 0, hi = a.length - 1, ans = -1;
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (a[m].e <= t) { ans = m; lo = m + 1; } else hi = m - 1; }
+  return ans < 0 ? null : a[ans];
+}
+// ---------- controls ----------
+const WINS = [['1 week', 5, '30m'], ['1 month', 21, '2h'], ['3 months', 63, 'D'], ['1 year', 252, 'D'], ['3 years', 756, 'W']];
+let win = WINS[1], chartTf = win[2];
+const WARM = 480;                          // days before monthly Keltner has 20 months + slope
+const pan = document.getElementById('pan');
+function setupPan() {
+  pan.min = WARM + win[1]; pan.max = ND; pan.step = 1;
+  pan.value = Math.min(Math.max(+pan.value || ND, +pan.min), ND);
+}
+pan.oninput = draw;
+function renderWin() {
+  document.getElementById('win').innerHTML = WINS.map((w) => `<button class="${w === win ? 'on' : ''}">${w[0]}</button>`).join(' ');
+  document.querySelectorAll('#win button').forEach((b, i) => b.onclick = () => { win = WINS[i]; chartTf = win[2]; setupPan(); renderWin(); draw(); });
+}
+// ---------- drawing ----------
+const W = 1200, LX = 70, RX = 1190, PW = RX - LX, PT = 26, PB = 250, ROW0 = 280, RH = 52, RGAP = 8;
+const H = ROW0 + TFS.length * (RH + RGAP) + 30;
+const svg = document.getElementById('svg');
+svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+let t0 = 0, t1 = 0;
+const X = (t) => LX + (t - t0) / (t1 - t0) * PW;
+const fmt = (d, withYear) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC', ...(withYear ? { year: '2-digit' } : {}) });
+function timeLabel(t) {
+  const di = Math.floor(t / BPD), k = t % BPD, mins = 570 + k * 5;
+  return `${fmt(days[di], true)} ${Math.floor(mins / 60) > 12 ? Math.floor(mins / 60) - 12 : Math.floor(mins / 60)}:${String(mins % 60).padStart(2, '0')}${mins >= 720 ? 'pm' : 'am'}`;
+}
+function draw() {
+  const endDay = +pan.value;
+  t1 = endDay * BPD; t0 = (endDay - win[1]) * BPD;
+  document.getElementById('panlabel').textContent = `window ends ${fmt(days[endDay - 1], true)}`;
+  let s = '';
+  // ----- price panel -----
+  const bars = series[chartTf].filter((b) => b.e >= t0 && b.s < t1);
+  const asLine = bars.length > 320;
+  const vis = asLine ? base.slice(t0, t1) : bars;
+  let lo = Infinity, hi = -Infinity;
+  for (const b of vis) { lo = Math.min(lo, b.l); hi = Math.max(hi, b.h); }
+  for (const b of bars) if (b.up !== undefined) { lo = Math.min(lo, b.lo); hi = Math.max(hi, b.up); }
+  const Y = (v) => PB - (v - lo) / (hi - lo) * (PB - PT);
+  s += `<text x="${LX}" y="16" font-size="13" fill="#333">Price · <b>${chartTf}</b> ${asLine ? 'closes' : 'candles'} with ${chartTf} Keltner channel (purple) · click a timeframe name below to change</text>`;
+  s += `<clipPath id="clip"><rect x="${LX}" y="0" width="${PW}" height="${H}"/></clipPath><g clip-path="url(#clip)">`;
+  const cx = (b) => (X(b.s) + X(b.e + 1)) / 2;
+  for (const [k, dash, wdt] of [['up', '', 1.4], ['mid', '4 3', 1], ['lo', '', 1.4]]) {
+    const pts = bars.filter((b) => b[k] !== undefined).map((b) => `${cx(b).toFixed(1)},${Y(b[k]).toFixed(1)}`);
+    if (pts.length) s += `<path d="M${pts.join('L')}" fill="none" stroke="#7c3aed" stroke-width="${wdt}" stroke-dasharray="${dash}"/>`;
+  }
+  if (asLine) {
+    const pts = []; for (let px = 0; px <= PW; px += 1) { const t = Math.min(t1 - 1, Math.floor(t0 + px / PW * (t1 - t0))); pts.push(`${LX + px},${Y(base[t].c).toFixed(1)}`); }
+    s += `<path d="M${pts.join('L')}" fill="none" stroke="#333" stroke-width="1"/>`;
+  } else {
+    for (const b of bars) {
+      const col = b.c >= b.o ? '#16a34a' : '#dc2626', x = cx(b), w = Math.max(1, (X(b.e + 1) - X(b.s)) * 0.7);
+      s += `<line x1="${x}" x2="${x}" y1="${Y(b.h)}" y2="${Y(b.l)}" stroke="${col}"/><rect x="${x - w / 2}" y="${Y(Math.max(b.o, b.c))}" width="${w}" height="${Math.max(1, Math.abs(Y(b.o) - Y(b.c)))}" fill="${col}"/>`;
+    }
+  }
+  s += '</g>';
+  // ----- one zone row per timeframe -----
+  TFS.forEach(([tf], ri) => {
+    const top = ROW0 + ri * (RH + RGAP), zh = RH - 8, zy = (z) => top + zh / 2 - Math.max(-2, Math.min(2, z)) / 2 * zh / 2;
+    const sel = tf === chartTf;
+    s += `<text class="rowlabel" data-tf="${tf}" x="${LX - 10}" y="${top + zh / 2 + 5}" font-size="15" font-weight="700" text-anchor="end" fill="${sel ? '#2563eb' : '#222'}">${tf}</text>`;
+    // zone background runs, z line, direction runs
+    let runZ = null, runD = null, zStart = 0, dStart = 0; const pts = [];
+    const flushZ = (px) => { if (runZ !== null && runZ >= 0) s += `<rect x="${LX + zStart}" y="${top}" width="${px - zStart}" height="${zh}" fill="${ZCOL[runZ]}" opacity="0.55"/>`; };
+    const flushD = (px) => { if (runD !== null) s += `<rect x="${LX + dStart}" y="${top + zh + 1}" width="${px - dStart}" height="5" fill="${runD === 1 ? '#15803d' : runD === -1 ? '#c62828' : '#bbb'}"/>`; };
+    for (let px = 0; px <= PW; px++) {
+      const t = Math.min(t1 - 1, Math.floor(t0 + px / PW * (t1 - t0)));
+      const b = finishedAt(tf, t);
+      const zc = b && b.zone !== undefined ? b.zone : -1, dc = b && b.dir !== undefined ? b.dir : null;
+      if (zc !== runZ || px === PW) { flushZ(px); runZ = zc; zStart = px; }
+      if (dc !== runD || px === PW) { flushD(px); runD = dc; dStart = px; }
+      if (b && b.z !== undefined) pts.push(`${LX + px},${zy(b.z).toFixed(1)}`);
+    }
+    for (const v of [1, 0, -1]) s += `<line x1="${LX}" x2="${RX}" y1="${zy(v)}" y2="${zy(v)}" stroke="#666" stroke-width="0.6" stroke-dasharray="3 3" opacity="0.6"/>`;
+    if (pts.length) s += `<path d="M${pts.join('L')}" fill="none" stroke="#111" stroke-width="1.2"/>`;
+    s += `<rect x="${LX}" y="${top}" width="${PW}" height="${zh}" fill="none" stroke="${sel ? '#2563eb' : '#ccc'}" stroke-width="${sel ? 2 : 1}"/>`;
+  });
+  // ----- date axis -----
+  const ticks = 8;
+  for (let i = 0; i <= ticks; i++) {
+    const t = Math.min(t1 - 1, Math.floor(t0 + i / ticks * (t1 - t0))), x = X(t);
+    s += `<line x1="${x}" x2="${x}" y1="${PT}" y2="${H - 26}" stroke="#000" opacity="0.06"/>`;
+    s += `<text x="${x}" y="${H - 10}" font-size="11" text-anchor="middle" fill="#666">${win[1] <= 5 ? timeLabel(t) : fmt(days[Math.floor(t / BPD)], win[1] > 63)}</text>`;
+  }
+  s += `<line id="cur" x1="0" x2="0" y1="${PT}" y2="${H - 26}" stroke="#2563eb" stroke-width="1.5" opacity="0"/>`;
+  svg.innerHTML = s;
+  svg.querySelectorAll('.rowlabel').forEach((el) => el.onclick = () => { chartTf = el.dataset.tf; draw(); });
+}
+// ----- hover: every timeframe's reading at one moment -----
+const tip = document.getElementById('tip'), wrap = document.getElementById('wrap');
+const ARROW = { 1: '<span style="color:#4ade80">▲ rising</span>', 0: '<span style="color:#aaa">▶ flat</span>', '-1': '<span style="color:#f87171">▼ falling</span>' };
+const SLOPE = { 1: '↗ up', 0: '→ flat', '-1': '↘ down' };
+svg.addEventListener('mousemove', (e) => {
+  const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+  const sp = pt.matrixTransform(svg.getScreenCTM().inverse());
+  const cur = document.getElementById('cur');
+  if (sp.x < LX || sp.x > RX) { tip.style.display = 'none'; cur.setAttribute('opacity', 0); return; }
+  const t = Math.min(t1 - 1, Math.floor(t0 + (sp.x - LX) / PW * (t1 - t0)));
+  cur.setAttribute('x1', sp.x); cur.setAttribute('x2', sp.x); cur.setAttribute('opacity', 0.7);
+  let h = `<b>${timeLabel(t)}</b> · price ${base[t].c.toFixed(2)}<table>`;
+  for (const [tf] of TFS) {
+    const b = finishedAt(tf, t);
+    h += b && b.zone !== undefined
+      ? `<tr><td><b>${tf}</b></td><td><span class="sw" style="background:${ZCOL[b.zone]}"></span>${ZNAME[b.zone]}</td><td>z ${b.z.toFixed(2)}</td><td>${b.dir !== undefined ? ARROW[b.dir] : '–'}</td><td>${b.slope !== undefined ? 'channel ' + SLOPE[b.slope] : ''}</td></tr>`
+      : `<tr><td><b>${tf}</b></td><td colspan="4">not enough history</td></tr>`;
+  }
+  tip.innerHTML = h + '</table>';
+  const rect = wrap.getBoundingClientRect();
+  tip.style.display = 'block';
+  let left = e.clientX - rect.left + 16;
+  if (left > rect.width - 440) left = e.clientX - rect.left - 440;
+  tip.style.left = left + 'px'; tip.style.top = Math.min(e.clientY - rect.top + 10, rect.height - 260) + 'px';
+});
+svg.addEventListener('mouseleave', () => { tip.style.display = 'none'; document.getElementById('cur').setAttribute('opacity', 0); });
+
+setupPan(); renderWin(); draw();
+</script>
+</body>
+</html>

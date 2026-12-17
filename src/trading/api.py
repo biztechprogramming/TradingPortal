@@ -224,6 +224,24 @@ def create_app(
             headers=NO_STORE,
         )
 
+    # The Keltner study: its own page, off the dashboard's initial load.
+    @app.get("/study", response_class=HTMLResponse, include_in_schema=False)
+    def study() -> HTMLResponse:
+        html = (WEB_DIR / "study.html").read_text(encoding="utf-8")
+        return HTMLResponse(html, headers=NO_STORE)
+
+    @app.get("/study.js", include_in_schema=False)
+    @app.get("/study-heat.js", include_in_schema=False)
+    def study_js(request: Request) -> Any:
+        from fastapi.responses import Response
+
+        name = request.url.path.lstrip("/")
+        return Response(
+            (WEB_DIR / name).read_text(encoding="utf-8"),
+            media_type="application/javascript",
+            headers=NO_STORE,
+        )
+
     @app.get("/styles.css", include_in_schema=False)
     def styles() -> Any:
         from fastapi.responses import Response
@@ -417,7 +435,9 @@ def create_app(
         symbol: str = Query(..., description="Traded symbol, e.g. QQQ"),
         days: int = Query(0, ge=0, le=25000, description="0 uses CANDLE_DAYS"),
         refresh: bool = Query(True),
-        bar_size: str = Query("1h", pattern="^(1h|4h|1d|1w|1mo)$"),
+        bar_size: str = Query("1h", pattern="^(1h|2h|4h|1d|1w|1mo)$"),
+        # The Keltner study page reads all of the hourly history at once.
+        max_bars: int = Query(6000, ge=100, le=200000),
     ) -> dict[str, Any]:
         sym = symbol.upper().strip()
         # Charts cover the reference symbols too; trading does not. The order
@@ -429,7 +449,7 @@ def create_app(
                        f"{sorted(settings.chart_symbols)} are available",
             )
         return service.candle_series(sym, days=days or None, refresh=refresh,
-                                     bar_size=bar_size)
+                                     bar_size=bar_size, max_bars=max_bars)
 
     @app.get("/api/ladder", dependencies=[Auth])
     def get_ladder() -> dict[str, Any]:

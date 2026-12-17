@@ -530,14 +530,14 @@ class TradingService:
 
     def candle_series(
         self, symbol: str, days: int | None = None, refresh: bool = True,
-        bar_size: str | None = None,
+        bar_size: str | None = None, max_bars: int = 6000,
     ) -> dict[str, Any]:
         """Cached bars for one symbol, refreshing only the recent edge."""
         # Read-only accounts are perfectly good sources of market data, so
         # unlike order routing this uses every connected broker.
         brokers = list(self.brokers.values())
         return self.candles.series(brokers, symbol, days=days, refresh=refresh,
-                                   bar_size=bar_size)
+                                   bar_size=bar_size, max_bars=max_bars)
 
     #: IBKR allows 60 historical requests per 10 minutes; stay well under.
     HISTORY_PAUSE_SECONDS = 12.0

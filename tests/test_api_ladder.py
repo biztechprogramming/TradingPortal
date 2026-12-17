@@ -223,6 +223,23 @@ def test_candles_route_returns_a_series(client):
     assert isinstance(body["bars"], list)
 
 
+def test_candles_route_serves_2h_bars_and_a_larger_cap(client):
+    body = client.get("/api/candles?symbol=QQQ&refresh=false&bar_size=2h&max_bars=200000",
+                      headers=AUTH).json()
+    assert body["bar_size"] == "2h"
+    assert client.get("/api/candles?symbol=QQQ&max_bars=200001",
+                      headers=AUTH).status_code == 422
+
+
+def test_study_page_and_scripts_are_served(client):
+    page = client.get("/study")
+    assert page.status_code == 200 and "study.js" in page.text
+    for path in ("/study.js", "/study-heat.js"):
+        resp = client.get(path)
+        assert resp.status_code == 200
+        assert "javascript" in resp.headers["content-type"]
+
+
 # --- live reload ------------------------------------------------------------
 
 

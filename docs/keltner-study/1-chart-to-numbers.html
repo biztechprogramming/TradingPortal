@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>1. Turning the chart picture into numbers</title>
+<style>
+  body { font: 15px/1.55 system-ui, sans-serif; max-width: 1000px; margin: 30px auto; padding: 0 20px; color: #1d1d1f; background: #fafafa; }
+  nav a { margin-right: 14px; color: #2563eb; }
+  h1 { font-size: 24px; margin: 18px 0 4px; }
+  .note { background: #fff8e1; border: 1px solid #f0d58a; padding: 8px 12px; border-radius: 8px; font-size: 14px; }
+  .panel { background: #fff; border: 1px solid #ddd; border-radius: 10px; padding: 10px; margin: 14px 0; position: relative; }
+  svg { display: block; width: 100%; height: auto; }
+  #tip { position: absolute; pointer-events: none; background: #111; color: #fff; font-size: 13px; padding: 8px 10px; border-radius: 6px; display: none; white-space: nowrap; }
+  table { border-collapse: collapse; width: 100%; background: #fff; }
+  td, th { border: 1px solid #ddd; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #f1f1f1; }
+  .sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; vertical-align: -1px; margin-right: 6px; }
+  code { background: #eee; padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<nav><a href="index.html">Overview</a><a href="2-state-grid.html">Next: state grid →</a></nav>
+<h1>1. Turning the chart picture into numbers</h1>
+<p>When you look at the chart you see things like "price is riding the upper band and still climbing" or "it rolled over from the top and is heading for the middle line." A computer can't see that, but it can calculate it. Each bar gets three readings, taken only from bars that have already closed:</p>
+<p class="note">Example price data (a made-up random series), not QQQ. Keltner here is the same as on the dashboard: SMA 20 ± 1.5 × ATR 20. <b>Hover over any bar.</b></p>
+
+<div class="panel" id="wrap">
+  <svg id="chart" viewBox="0 0 960 470"></svg>
+  <div id="tip"></div>
+</div>
+
+<table>
+  <tr><th style="width:150px">Reading</th><th>How it's calculated</th><th>What it means on the chart</th></tr>
+  <tr><td><b>Position (z)</b></td><td><code>(close − mid) / (upper − mid)</code></td><td>Where price sits inside the channel. Middle line = 0, upper band = +1, lower band = −1. Above 1 means outside the top band. Because it's scaled by the channel width, a 5-minute chart and a monthly chart read the same way.</td></tr>
+  <tr><td><b>Zone</b></td><td>z sorted into 5 buckets</td><td>
+    <span class="sw" style="background:#15803d"></span>Above upper (z &gt; 1)<br>
+    <span class="sw" style="background:#86d19a"></span>Upper half (0.2 to 1)<br>
+    <span class="sw" style="background:#c8c8c8"></span>At the middle (−0.2 to 0.2)<br>
+    <span class="sw" style="background:#f3a6a6"></span>Lower half (−1 to −0.2)<br>
+    <span class="sw" style="background:#c62828"></span>Below lower (z &lt; −1)</td></tr>
+  <tr><td><b>Direction</b></td><td>change in z over the last 3 bars</td><td>▲ moving toward the upper band · ▶ going sideways · ▼ moving toward the lower band. This is the "which way is it heading near the band" you read by eye.</td></tr>
+  <tr><td><b>Slope</b></td><td>change in the middle line over 5 bars, divided by ATR</td><td>Is the whole channel tilted up, flat, or down. It separates "touching the upper band in an uptrend" from "touching it in a downtrend".</td></tr>
+</table>
+<p>That gives every bar a label like <b>"Upper half · ▲ · channel up"</b>. There are 5 × 3 × 3 = <b>45 possible labels per timeframe</b>. That's few enough to count and check what usually happened next. See page 2.</p>
+<p>The cutoffs (0.2, 3 bars, 5 bars) are starting guesses. They can be moved, and part of the study is checking that results don't depend on exactly where they're set.</p>
+
+<script>
+// ---- example data ----
+function rng(seed) { return () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }; }
+const r = rng(11);
+const bars = [];
+let p = 400, drift = 0;
+for (let i = 0; i < 150; i++) {
+  if (i % 30 === 0) drift = (r() - 0.42) * 1.6;
+  const o = p, c = o + drift + (r() - 0.5) * 5;
+  bars.push({ o, c, h: Math.max(o, c) + r() * 2, l: Math.min(o, c) - r() * 2 });
+  p = c;
+}
+// ---- Keltner (same as dashboard) ----
+const L = 20, F = 1.5;
+const trs = bars.map((b, i) => { const pc = i ? bars[i - 1].c : b.c; return Math.max(b.h - b.l, Math.abs(b.h - pc), Math.abs(b.l - pc)); });
+bars.forEach((b, i) => {
+  if (i < L - 1) return;
+  let cs = 0, ts = 0;
+  for (let j = i - L + 1; j <= i; j++) { cs += bars[j].c; ts += trs[j]; }
+  b.mid = cs / L; b.atr = ts / L; b.up = b.mid + F * b.atr; b.lo = b.mid - F * b.atr;
+  b.z = (b.c - b.mid) / (b.up - b.mid);
+});
+const ZONES = [
+  { name: 'Above upper', min: 1, col: '#15803d' }, { name: 'Upper half', min: 0.2, col: '#86d19a' },
+  { name: 'At the middle', min: -0.2, col: '#c8c8c8' }, { name: 'Lower half', min: -1, col: '#f3a6a6' },
+  { name: 'Below lower', min: -Infinity, col: '#c62828' }];
+bars.forEach((b, i) => {
+  if (b.z === undefined) return;
+  b.zone = ZONES.find((zz) => b.z > zz.min);
+  const back = bars[i - 3];
+  if (back && back.z !== undefined) { const d = b.z - back.z; b.dir = d > 0.3 ? '▲' : d < -0.3 ? '▼' : '▶'; }
+  const b5 = bars[i - 5];
+  if (b5 && b5.mid !== undefined) { const s = (b.mid - b5.mid) / b.atr; b.slope = s > 0.5 ? 'channel up' : s < -0.5 ? 'channel down' : 'channel flat'; }
+});
+// ---- draw ----
+const W = 960, X0 = 50, X1 = 950, PT = 10, PB = 280, ZT = 300, ZB = 420, AY = 448;
+const step = (X1 - X0) / bars.length, x = (i) => X0 + step * (i + 0.5);
+const vals = bars.flatMap((b) => [b.h, b.l, b.up ?? b.h, b.lo ?? b.l]);
+const lo = Math.min(...vals), hi = Math.max(...vals);
+const y = (v) => PB - (v - lo) / (hi - lo) * (PB - PT);
+const zy = (z) => (ZT + ZB) / 2 - Math.max(-2, Math.min(2, z)) / 2 * (ZB - ZT) / 2;
+let s = '';
+// zone background in the z panel
+const bands = [[2, 1, '#15803d'], [1, 0.2, '#86d19a'], [0.2, -0.2, '#c8c8c8'], [-0.2, -1, '#f3a6a6'], [-1, -2, '#c62828']];
+for (const [a, b2, col] of bands) s += `<rect x="${X0}" y="${zy(a)}" width="${X1 - X0}" height="${zy(b2) - zy(a)}" fill="${col}" opacity="0.18"/>`;
+for (const [v, lab] of [[1, 'upper +1'], [0, 'mid 0'], [-1, 'lower −1']]) s += `<line x1="${X0}" x2="${X1}" y1="${zy(v)}" y2="${zy(v)}" stroke="#999" stroke-dasharray="3 3"/><text x="${X0 - 4}" y="${zy(v) + 4}" font-size="10" text-anchor="end" fill="#666">${lab}</text>`;
+s += `<text x="${X0}" y="${ZT - 6}" font-size="12" fill="#444">Position z: where the close sits inside the channel</text>`;
+s += `<text x="${X0}" y="${AY - 12 + 1}" font-size="11" fill="#444"></text>`;
+// keltner lines
+const line = (k, cls) => 'M' + bars.map((b, i) => b[k] === undefined ? null : `${x(i)},${y(b[k])}`).filter(Boolean).join('L');
+s += `<path d="${line('up')}" fill="none" stroke="#7c3aed" stroke-width="1.4"/>`;
+s += `<path d="${line('mid')}" fill="none" stroke="#7c3aed" stroke-dasharray="4 3"/>`;
+s += `<path d="${line('lo')}" fill="none" stroke="#7c3aed" stroke-width="1.4"/>`;
+// candles, tinted by zone
+bars.forEach((b, i) => {
+  const up = b.c >= b.o, col = up ? '#16a34a' : '#dc2626';
+  s += `<line x1="${x(i)}" x2="${x(i)}" y1="${y(b.h)}" y2="${y(b.l)}" stroke="${col}"/>`;
+  s += `<rect x="${x(i) - step * 0.35}" y="${y(Math.max(b.o, b.c))}" width="${step * 0.7}" height="${Math.max(1, Math.abs(y(b.o) - y(b.c)))}" fill="${col}"/>`;
+});
+// z line
+s += `<path d="M${bars.map((b, i) => b.z === undefined ? null : `${x(i)},${zy(b.z)}`).filter(Boolean).join('L')}" fill="none" stroke="#111" stroke-width="1.5"/>`;
+bars.forEach((b, i) => { if (b.zone) s += `<circle cx="${x(i)}" cy="${zy(b.z)}" r="2.2" fill="${b.zone.col}" stroke="#333" stroke-width="0.4"/>`; });
+// direction arrows (every bar, small)
+bars.forEach((b, i) => { if (b.dir) s += `<text x="${x(i)}" y="${AY}" font-size="9" text-anchor="middle" fill="${b.dir === '▲' ? '#15803d' : b.dir === '▼' ? '#c62828' : '#888'}">${b.dir}</text>`; });
+s += `<text x="${X0 - 4}" y="${AY}" font-size="10" text-anchor="end" fill="#666">dir</text>`;
+s += `<text x="${X0}" y="${PT + 10}" font-size="12" fill="#444">Price with Keltner channel (purple)</text>`;
+s += `<line id="cursor" x1="0" x2="0" y1="${PT}" y2="${AY + 6}" stroke="#2563eb" opacity="0"/>`;
+s += `<rect id="hit" x="${X0}" y="0" width="${X1 - X0}" height="470" fill="transparent"/>`;
+const svg = document.getElementById('chart');
+svg.innerHTML = s;
+const tip = document.getElementById('tip'), cursor = document.getElementById('cursor'), wrap = document.getElementById('wrap');
+svg.addEventListener('mousemove', (e) => {
+  const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+  const sp = pt.matrixTransform(svg.getScreenCTM().inverse());
+  const i = Math.floor((sp.x - X0) / step);
+  const b = bars[i];
+  if (!b) { tip.style.display = 'none'; cursor.setAttribute('opacity', 0); return; }
+  cursor.setAttribute('x1', x(i)); cursor.setAttribute('x2', x(i)); cursor.setAttribute('opacity', 0.6);
+  tip.innerHTML = b.zone
+    ? `Bar ${i + 1} · close ${b.c.toFixed(2)}<br>upper ${b.up.toFixed(2)} · mid ${b.mid.toFixed(2)} · lower ${b.lo.toFixed(2)}<br>z = ${b.z.toFixed(2)}<br><b>${b.zone.name} · ${b.dir ?? '–'} · ${b.slope ?? '–'}</b>`
+    : `Bar ${i + 1}: not enough history yet (Keltner needs 20 bars)`;
+  const rect = wrap.getBoundingClientRect();
+  tip.style.display = 'block';
+  let left = e.clientX - rect.left + 14;
+  if (left > rect.width - 260) left -= 290;
+  tip.style.left = left + 'px'; tip.style.top = (e.clientY - rect.top + 10) + 'px';
+});
+svg.addEventListener('mouseleave', () => { tip.style.display = 'none'; cursor.setAttribute('opacity', 0); });
+</script>
+</body>
+</html>

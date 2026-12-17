@@ -145,7 +145,7 @@ CT = ZoneInfo("America/Chicago")
 #: ``{size: (stored size, bucket)}``. A bucket is hours (int), ``"week"``
 #: or ``"month"``.
 DERIVED: dict[str, tuple[str, int | str]] = {
-    "4h": ("1h", 4), "1w": ("1d", "week"), "1mo": ("1d", "month"),
+    "2h": ("1h", 2), "4h": ("1h", 4), "1w": ("1d", "week"), "1mo": ("1d", "month"),
 }
 
 #: The stored series of whole trading days: regular session only, kept

@@ -31,6 +31,13 @@ def test_4h_bars_align_to_midnight_central_like_thinkorswim():
     assert second.high == 109 and second.low == 104 and second.volume == 40
 
 
+def test_2h_bars_align_to_midnight_central():
+    hours = [_bar(_ts(2026, 3, 2, h), 100, 101, 99, 100) for h in range(9, 13)]
+    out = aggregate(hours, 2)
+    # 2h buckets start at even Central hours: 09:00 and 11:00 ET.
+    assert [datetime.fromtimestamp(b.ts, ET).hour for b in out] == [9, 11]
+
+
 class _Ibkr:
     name = "ibkr:U1"
     connected = True

@@ -61,6 +61,15 @@ function fmtET(ts, withTime, withYear = true) {
   return s;
 }
 
+/** Minutes after midnight Eastern. The UTC offset is looked up once per day. */
+const etOffset = new Map();
+function etMinute(ts) {
+  const day = Math.floor(ts / DAY);
+  if (!etOffset.has(day)) { const p = etParts(day * DAY + 43200); etOffset.set(day, (p.hour - 12) * 60); }
+  return (((Math.floor(ts / 60) % 1440) + etOffset.get(day)) % 1440 + 1440) % 1440;
+}
+const RTH_OPEN = 570, RTH_CLOSE = 960;   // 9:30 and 4:00pm Eastern
+
 /** When a bar is finished: hour buckets by length; D/W at the 4pm close; M at the next month. */
 function endOf(tf, bar) {
   switch (tf) {
@@ -77,12 +86,14 @@ function endOf(tf, bar) {
 }
 
 /** Keltner (SMA 20 ± 1.5 × ATR 20, as on the dashboard) plus z, zone, direction, slope. */
-function features(tf, rows) {
+function features(tf, rows, rth = false) {
   const bars = rows.map(([ts, o, h, l, c]) => ({ ts, o, h, l, c }));
   let cs = 0, ts = 0;
   const trs = [];
   bars.forEach((b, i) => {
     b.end = endOf(tf, b);
+    // Regular hours only: an intraday bar is done at the 4pm close at the latest.
+    if (rth && !['D', 'W', 'M'].includes(tf)) b.end = Math.min(b.end, b.ts + (RTH_CLOSE - etMinute(b.ts)) * 60);
     const pc = i ? bars[i - 1].c : b.c;
     const tr = Math.max(b.h - b.l, Math.abs(b.h - pc), Math.abs(b.l - pc));
     trs.push(tr); cs += b.c; ts += tr;
@@ -104,6 +115,34 @@ function lowerBound(a, v, key = (b) => b.ts) {
   while (lo < hi) { const m = (lo + hi) >> 1; if (key(a[m]) < v) lo = m + 1; else hi = m; }
   return lo;
 }
+
+/** Regular-hours rows: minute bars between 9:30 and 4:00; hourly bars that
+ *  start 9am–3pm, then 2h/4h rebuilt from those on the same clock as the
+ *  extended chart (1am, 5am, 9am, 1pm … Eastern). The 9am hourly bar is the
+ *  stored clock-hour bar, so it includes 9:00–9:30 pre-market trading. */
+function rthRows(raw) {
+  const out = { D: raw.D, W: raw.W, M: raw.M };
+  for (const tf of ['5m', '15m', '30m']) {
+    out[tf] = raw[tf].filter((r) => { const m = etMinute(r[0]); return m >= RTH_OPEN && m < RTH_CLOSE; });
+  }
+  out['1h'] = raw['1h'].filter((r) => { const m = etMinute(r[0]); return m >= 540 && m < RTH_CLOSE; });
+  for (const [tf, n] of [['2h', 2], ['4h', 4]]) {
+    const rows = [];
+    let key = null;
+    for (const [ts, o, h, l, c, v] of out['1h']) {
+      const hour = Math.floor(etMinute(ts) / 60);
+      const start = ts - (((hour - 1) % n + n) % n) * 3600;   // buckets at 1, 5, 9, 13 … Eastern
+      if (start !== key) { rows.push([start, o, h, l, c, v || 0]); key = start; } else {
+        const last = rows[rows.length - 1];
+        last[2] = Math.max(last[2], h); last[3] = Math.min(last[3], l); last[4] = c; last[5] += v || 0;
+      }
+    }
+    out[tf] = rows;
+  }
+  return out;
+}
+
+let session = localStorage.getItem('study-session') === 'rth' ? 'rth' : 'ext';
 
 const study = window.study = {
   TFS, ZCOL, ZNAME, ARROW, SLOPE, DAY, etParts, fmtET, lowerBound,
@@ -139,9 +178,8 @@ async function load(symbol) {
         + `&days=25000&max_bars=200000&refresh=${fresh}`);
       return [t.tf, body.bars || []];
     }));
-    study.series = {};
-    for (const [tf, rows] of got) study.series[tf] = features(tf, rows);
-    study.H = study.series['1h'];
+    study.raw = Object.fromEntries(got);
+    buildSeries();
     if (study.H.length < 50) throw new Error(`not enough hourly history for ${symbol}`);
     const m5 = study.series['5m'];
     $('status').textContent = `${symbol}: daily from ${fmtET(study.series.D[0].ts)}, hourly from `
@@ -150,9 +188,37 @@ async function load(symbol) {
     setChart(chartTf, Infinity);
     renderSnapshot(null);
     if (window.onStudyData) window.onStudyData();
+    renderSession();
   } catch (e) {
     $('status').textContent = `Could not load: ${e.message}`;
   }
+}
+
+function buildSeries() {
+  const rth = session === 'rth';
+  const rows = rth ? rthRows(study.raw) : study.raw;
+  study.series = {};
+  for (const [tf, r] of Object.entries(rows)) study.series[tf] = features(tf, r, rth);
+  study.H = study.series['1h'];
+}
+
+function renderSession() {
+  const opts = [['ext', 'Extended hours'], ['rth', 'Regular hours only']];
+  $('session').innerHTML = opts.map(([v, l]) => `<button class="${v === session ? 'on' : ''}" data-v="${v}">${l}</button>`).join(' ');
+  $('session-note').textContent = session === 'rth'
+    ? '9:30–4:00 ET only; Keltner is recomputed on those bars. Hourly history is stored by clock hour, so the 9am bar also holds 9:00–9:30 pre-market.'
+    : '';
+  $('session').querySelectorAll('button').forEach((b) => b.onclick = () => {
+    if (b.dataset.v === session || !study.raw) return;
+    session = b.dataset.v;
+    localStorage.setItem('study-session', session);
+    const keep = base.length ? clockOf(i1) : Infinity;
+    buildSeries();
+    setChart(chartTf, keep);
+    renderSnapshot(pinned);
+    if (window.onStudyData) window.onStudyData();
+    renderSession();
+  });
 }
 
 let symbols = ['QQQ'];

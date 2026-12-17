@@ -435,7 +435,7 @@ def create_app(
         symbol: str = Query(..., description="Traded symbol, e.g. QQQ"),
         days: int = Query(0, ge=0, le=25000, description="0 uses CANDLE_DAYS"),
         refresh: bool = Query(True),
-        bar_size: str = Query("1h", pattern="^(1h|2h|4h|1d|1w|1mo)$"),
+        bar_size: str = Query("1h", pattern="^(5min|15min|30min|1h|2h|4h|1d|1w|1mo)$"),
         # The Keltner study page reads all of the hourly history at once.
         max_bars: int = Query(6000, ge=100, le=200000),
     ) -> dict[str, Any]:

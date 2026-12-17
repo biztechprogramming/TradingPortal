@@ -146,6 +146,8 @@ CT = ZoneInfo("America/Chicago")
 #: or ``"month"``.
 DERIVED: dict[str, tuple[str, int | str]] = {
     "2h": ("1h", 2), "4h": ("1h", 4), "1w": ("1d", "week"), "1mo": ("1d", "month"),
+    # Built from the 1-minute session series, which is kept, not pruned.
+    "5min": ("1min", "5min"), "15min": ("1min", "15min"), "30min": ("1min", "30min"),
 }
 
 #: The stored series of whole trading days: regular session only, kept
@@ -175,6 +177,11 @@ def _utc_midnight(ts: float) -> bool:
 
 
 def _bucket_start(ts: float, bucket: int | str) -> int:
+    if isinstance(bucket, str) and bucket.endswith("min"):
+        # Minute buckets: every timezone we use is a whole hour off UTC, so
+        # flooring epoch seconds lands on :00, :05, :15, :30 Eastern.
+        step = int(bucket[:-3]) * 60
+        return int(ts) - int(ts) % step
     local = datetime.fromtimestamp(ts, ET)
     if bucket == "week":
         monday = local.date() - timedelta(days=local.weekday())
@@ -640,10 +647,8 @@ class CandleService:
         if bar_size == DAILY:
             errors.extend(self._today_from_intraday(brokers, symbol, now))
 
-        # Fine-grained series exist only to time the current session, so they
-        # are pruned rather than accumulated.
-        if bar_size not in (self.settings.candle_bar_size, DAILY):
-            self.store.prune(symbol, bar_size, window_start)
+        # Minute bars are kept like every other series: the Keltner study
+        # builds its 5/15/30-minute timeframes from them.
 
         oldest, newest, count = self.store.coverage(symbol, bar_size)
         return {
@@ -704,10 +709,13 @@ class CandleService:
             # fetch on every refresh.
             # Daily bars are the exception: decades of them are one small
             # request, so the whole range is fetched here.
-            meta = self.refresh(
-                brokers, symbol,
-                days if stored == DAILY else min(days, self.settings.candle_days),
-                stored)
+            # The minute series is only ever refreshed over the session window;
+            # asking for 90 days of 1-minute bars here would be a huge fetch.
+            fresh_days = (days if stored == DAILY
+                          else self.settings.session_days
+                          if stored == self.settings.session_bar_size
+                          else min(days, self.settings.candle_days))
+            meta = self.refresh(brokers, symbol, fresh_days, stored)
         now = time.time()
         bars = self.store.bars(symbol, now - days * 86400, now, stored)
         if per != 1:

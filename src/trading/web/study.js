@@ -28,11 +28,11 @@ async function api(path) {
 }
 
 const DAY = 86400;
-//: Rows top to bottom. `size` is the /api/candles bar size; null = no stored data.
+//: Rows top to bottom. `size` is the /api/candles bar size.
 const TFS = [
   { tf: 'M', size: '1mo', group: 'Regime' }, { tf: 'W', size: '1w' }, { tf: 'D', size: '1d' },
   { tf: '4h', size: '4h', group: 'Setup' }, { tf: '2h', size: '2h' }, { tf: '1h', size: '1h' },
-  { tf: '30m', size: null, group: 'Trigger' }, { tf: '15m', size: null }, { tf: '5m', size: null },
+  { tf: '30m', size: '30min', group: 'Trigger' }, { tf: '15m', size: '15min' }, { tf: '5m', size: '5min' },
 ];
 const ZCOL = ['#15803d', '#86d19a', '#8a929c', '#f3a6a6', '#c62828'];
 const ZNAME = ['Above upper', 'Upper half', 'At middle', 'Lower half', 'Below lower'];
@@ -64,6 +64,9 @@ function fmtET(ts, withTime, withYear = true) {
 /** When a bar is finished: hour buckets by length; D/W at the 4pm close; M at the next month. */
 function endOf(tf, bar) {
   switch (tf) {
+    case '5m': return bar.ts + 300;
+    case '15m': return bar.ts + 900;
+    case '30m': return bar.ts + 1800;
     case '1h': return bar.ts + 3600;
     case '2h': return bar.ts + 7200;
     case '4h': return bar.ts + 14400;
@@ -129,6 +132,8 @@ async function load(symbol) {
   $('status').textContent = `loading ${symbol} history…`;
   try {
     const got = await Promise.all(TFS.filter((t) => t.size).map(async (t) => {
+      // Minute bars come from the dashboard's own 1-minute series; the page
+      // never asks the broker for them.
       const fresh = t.size === '1h' || t.size === '1d';
       const body = await api(`/api/candles?symbol=${encodeURIComponent(symbol)}&bar_size=${t.size}`
         + `&days=25000&max_bars=200000&refresh=${fresh}`);
@@ -138,12 +143,11 @@ async function load(symbol) {
     for (const [tf, rows] of got) study.series[tf] = features(tf, rows);
     study.H = study.series['1h'];
     if (study.H.length < 50) throw new Error(`not enough hourly history for ${symbol}`);
-    $('status').textContent = `${symbol}: hourly bars from ${fmtET(study.H[0].ts)}, daily from `
-      + `${fmtET(study.series.D[0].ts)} · ${study.H.length.toLocaleString()} hourly bars`;
+    const m5 = study.series['5m'];
+    $('status').textContent = `${symbol}: daily from ${fmtET(study.series.D[0].ts)}, hourly from `
+      + `${fmtET(study.H[0].ts)}, minute bars ${m5.length ? `from ${fmtET(m5[0].ts, true)}` : 'none yet'}`;
     pinned = null;
-    const pan = $('pan');
-    pan.min = 0; pan.max = study.H.length - 1; pan.value = pan.max;
-    draw();
+    setChart(chartTf, Infinity);
     renderSnapshot(null);
     if (window.onStudyData) window.onStudyData();
   } catch (e) {
@@ -164,18 +168,46 @@ $('token-save').onclick = () => {
 };
 
 // --- zones over time ---------------------------------------------------------
-const WINS = [['1 week', 7, '1h'], ['1 month', 30, '2h'], ['3 months', 91, 'D'],
-  ['1 year', 365, 'D'], ['3 years', 1095, 'W'], ['10 years', 3650, 'W']];
-let win = WINS[1], chartTf = win[2], pinned = null;
+// The x axis steps through a *base* series: the chart timeframe itself for
+// minute charts, hourly bars for 1h/2h/4h, daily bars for D/W/M. So the
+// slider reaches back exactly as far as the chosen timeframe has data.
+const BASE = { '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1h', '2h': '1h', '4h': '1h', D: 'D', W: 'D', M: 'D' };
+const WINS = [['1 day', 1], ['1 week', 7], ['1 month', 30], ['3 months', 91],
+  ['1 year', 365], ['3 years', 1095], ['10 years', 3650], ['All', 1e6]];
+const MAX_CANDLES = 700;
+let win = WINS[2], chartTf = '1h', pinned = null;   // pinned = a time, not an index
+let base = [];
 const W = 1280, LX = 60, RX = 1270, PW = RX - LX, PT = 26, PB = 250, ROW0 = 280, RH = 50, RGAP = 8;
 const SVG_H = ROW0 + TFS.length * (RH + RGAP) + 30;
 let i0 = 0, i1 = 0;
+const now = () => Date.now() / 1000;
+const clockOf = (i) => Math.min(base[i].end, now());
 const pxIndex = (px) => i0 + Math.min(i1 - i0, Math.max(0, Math.floor(px / PW * (i1 - i0 + 1))));
 const X = (i) => LX + (i - i0) / (i1 - i0 + 1) * PW;
+const hasData = (tf) => (study.series[tf] || []).length > 0;
+
+/** Switch the chart timeframe, keeping the window ending near time `endT`. */
+function setChart(tf, endT) {
+  chartTf = tf;
+  base = study.series[BASE[tf]] || [];
+  const pan = $('pan');
+  pan.min = 0; pan.max = Math.max(0, base.length - 1);
+  pan.value = base.length ? Math.min(base.length - 1, Math.max(0, lowerBound(base, endT) - 1)) : 0;
+  if (endT === Infinity) pan.value = pan.max;
+  renderWin();
+  draw();
+}
 
 function renderWin() {
   $('win').innerHTML = WINS.map((w) => `<button class="${w === win ? 'on' : ''}">${w[0]}</button>`).join(' ');
-  $('win').querySelectorAll('button').forEach((b, i) => b.onclick = () => { win = WINS[i]; chartTf = win[2]; renderWin(); draw(); });
+  $('win').querySelectorAll('button').forEach((b, i) => b.onclick = () => { win = WINS[i]; renderWin(); draw(); });
+  $('chart-tf').innerHTML = TFS.slice().reverse().map(({ tf }) => {
+    const ok = hasData(tf);
+    return `<button class="${tf === chartTf ? 'on' : ''}" ${ok ? '' : 'disabled title="no stored bars yet"'} data-tf="${tf}">${tf}</button>`;
+  }).join(' ');
+  $('chart-tf').querySelectorAll('button').forEach((b) => b.onclick = () => {
+    setChart(b.dataset.tf, base.length ? clockOf(i1) : Infinity);
+  });
 }
 $('pan').oninput = () => draw();
 const step = (dir) => {
@@ -187,41 +219,42 @@ $('back').onclick = () => step(-1);
 $('fwd').onclick = () => step(1);
 
 function draw() {
-  const H = study.H;
-  if (!H.length) return;
-  i1 = +$('pan').value;
-  i0 = Math.min(Math.max(0, i1 - 10), lowerBound(H, H[i1].ts - win[1] * DAY));
-  $('panlabel').textContent = `window ends ${fmtET(study.clock(i1), true)} ET`;
   const svg = $('zones');
   svg.setAttribute('viewBox', `0 0 ${W} ${SVG_H}`);
+  if (!base.length) {
+    svg.innerHTML = `<text x="${LX}" y="40" font-size="14" fill="#8b97a8">No ${chartTf} bars stored for ${study.symbol} yet.</text>`;
+    return;
+  }
+  i1 = +$('pan').value;
+  i0 = Math.min(Math.max(0, i1 - 5), lowerBound(base, base[i1].ts - win[1] * DAY));
+  const first = base[0].ts, last = base[base.length - 1].ts;
+  const intraday = BASE[chartTf] !== 'D';
+  $('panlabel').textContent = `window ends ${fmtET(clockOf(i1), intraday)}${intraday ? ' ET' : ''} · ${chartTf} data runs ${fmtET(first)} – ${fmtET(last)}`;
   let s = '';
   // ----- price panel -----
   const series = study.series[chartTf];
-  const tA = H[i0].ts, tB = H[i1].ts + 3600;
+  const tA = base[i0].ts, tB = base[i1].end;
   const bars = series.filter((b) => b.end > tA && b.ts < tB);
-  const asLine = bars.length > 320;
+  const asLine = bars.length > MAX_CANDLES;
   let lo = Infinity, hi = -Infinity;
-  for (let i = i0; i <= i1; i++) { lo = Math.min(lo, H[i].l); hi = Math.max(hi, H[i].h); }
-  for (const b of bars) {
-    lo = Math.min(lo, b.l); hi = Math.max(hi, b.h);
-    if (b.up !== undefined) { lo = Math.min(lo, b.lo); hi = Math.max(hi, b.up); }
-  }
+  for (let i = i0; i <= i1; i++) { lo = Math.min(lo, base[i].l); hi = Math.max(hi, base[i].h); }
+  for (const b of bars) if (b.up !== undefined) { lo = Math.min(lo, b.lo); hi = Math.max(hi, b.up); }
   const Y = (v) => PB - (v - lo) / (hi - lo || 1) * (PB - PT);
-  s += `<text x="${LX}" y="16" font-size="13" fill="#8b97a8">${study.symbol} · ${chartTf} ${asLine ? 'closes' : 'candles'} with the ${chartTf} Keltner channel (purple) · click a timeframe name to change</text>`;
+  s += `<text x="${LX}" y="16" font-size="13" fill="#8b97a8">${study.symbol} · ${chartTf} ${asLine ? 'closes' : 'candles'} with the ${chartTf} Keltner channel (purple)</text>`;
   s += `<clipPath id="clip"><rect x="${LX}" y="0" width="${PW}" height="${SVG_H}"/></clipPath><g clip-path="url(#clip)">`;
   if (asLine) {
     const close = [], up = [], mid = [], low = [];
     for (let px = 0; px <= PW; px++) {
       const i = pxIndex(px), x = LX + px;
-      close.push(`${x},${Y(H[i].c).toFixed(1)}`);
-      const b = study.containing(chartTf, H[i].ts);
+      close.push(`${x},${Y(base[i].c).toFixed(1)}`);
+      const b = study.containing(chartTf, base[i].ts);
       if (b && b.up !== undefined) { up.push(`${x},${Y(b.up).toFixed(1)}`); mid.push(`${x},${Y(b.mid).toFixed(1)}`); low.push(`${x},${Y(b.lo).toFixed(1)}`); }
     }
     for (const [pts, dash, w] of [[up, '', 1.4], [mid, '4 3', 1], [low, '', 1.4]]) if (pts.length) s += `<path d="M${pts.join('L')}" fill="none" stroke="#a78bfa" stroke-width="${w}" stroke-dasharray="${dash}"/>`;
     s += `<path d="M${close.join('L')}" fill="none" stroke="#e6eaf0" stroke-width="1"/>`;
   } else {
     const span = (b) => {
-      const a = lowerBound(H, b.ts), e = Math.max(a, lowerBound(H, b.end) - 1);
+      const a = lowerBound(base, b.ts), e = Math.max(a, lowerBound(base, b.end) - 1);
       return [X(a), X(e + 1)];
     };
     for (const [k, dash, w] of [['up', '', 1.4], ['mid', '4 3', 1], ['lo', '', 1.4]]) {
@@ -235,46 +268,54 @@ function draw() {
   }
   s += '</g>';
   // ----- one zone row per timeframe -----
-  TFS.forEach(({ tf, size }, ri) => {
+  TFS.forEach(({ tf }, ri) => {
     const top = ROW0 + ri * (RH + RGAP), zh = RH - 8;
     const zy = (z) => top + zh / 2 - Math.max(-2, Math.min(2, z)) / 2 * zh / 2;
-    const sel = tf === chartTf;
-    s += `<text class="rowlabel" data-tf="${size ? tf : ''}" x="${LX - 10}" y="${top + zh / 2 + 5}" font-size="15" font-weight="700" text-anchor="end" fill="${sel ? '#3b82c4' : size ? '#e6eaf0' : '#5b6573'}" style="cursor:${size ? 'pointer' : 'default'}">${tf}</text>`;
-    if (!size) {
-      s += `<rect x="${LX}" y="${top}" width="${PW}" height="${zh}" fill="#1b2027" stroke="#2a323c"/><text x="${LX + 12}" y="${top + zh / 2 + 4}" font-size="12" fill="#5b6573">no stored ${tf} history: needs minute bars</text>`;
-      return;
-    }
-    let runZ, runD, zStart = 0, dStart = 0;
-    const pts = [];
+    const sel = tf === chartTf, ok = hasData(tf);
+    s += `<text class="rowlabel" data-tf="${ok ? tf : ''}" x="${LX - 10}" y="${top + zh / 2 + 5}" font-size="15" font-weight="700" text-anchor="end" fill="${sel ? '#3b82c4' : ok ? '#e6eaf0' : '#5b6573'}" style="cursor:${ok ? 'pointer' : 'default'}">${tf}</text>`;
+    // dark background = no data for this timeframe at that time
+    s += `<rect x="${LX}" y="${top}" width="${PW}" height="${zh}" fill="#1b2027"/>`;
+    let runZ, runD, zStart = 0, dStart = 0, any = false, d = '', pen = false;
     const flushZ = (px) => { if (runZ !== undefined && runZ >= 0) s += `<rect x="${LX + zStart}" y="${top}" width="${px - zStart}" height="${zh}" fill="${ZCOL[runZ]}" opacity="0.55"/>`; };
     const flushD = (px) => { if (runD !== undefined && runD !== null) s += `<rect x="${LX + dStart}" y="${top + zh + 1}" width="${px - dStart}" height="5" fill="${runD === 1 ? '#22c55e' : runD === -1 ? '#ef4444' : '#5b6573'}"/>`; };
     for (let px = 0; px <= PW; px++) {
-      const b = study.finishedAt(tf, study.clock(pxIndex(px)));
+      const t = clockOf(pxIndex(px));
+      let b = study.finishedAt(tf, t);
+      // a bar that finished long before this moment means a gap in that series
+      if (b && t - b.end > staleAfter(tf)) b = null;
       const zc = b && b.zone !== undefined ? b.zone : -1, dc = b && b.dir !== undefined ? b.dir : null;
+      if (zc >= 0) any = true;
       if (zc !== runZ || px === PW) { flushZ(px); runZ = zc; zStart = px; }
       if (dc !== runD || px === PW) { flushD(px); runD = dc; dStart = px; }
-      if (b && b.z !== undefined) pts.push(`${LX + px},${zy(b.z).toFixed(1)}`);
+      if (b && b.z !== undefined) { d += `${pen ? 'L' : 'M'}${LX + px},${zy(b.z).toFixed(1)}`; pen = true; } else pen = false;
     }
     for (const v of [1, 0, -1]) s += `<line x1="${LX}" x2="${RX}" y1="${zy(v)}" y2="${zy(v)}" stroke="#e6eaf0" stroke-width="0.6" stroke-dasharray="3 3" opacity="0.35"/>`;
-    if (pts.length) s += `<path d="M${pts.join('L')}" fill="none" stroke="#f8fafc" stroke-width="1.2"/>`;
+    if (d) s += `<path d="${d}" fill="none" stroke="#f8fafc" stroke-width="1.2"/>`;
+    if (!any) s += `<text x="${LX + 12}" y="${top + zh / 2 + 4}" font-size="12" fill="#5b6573">no ${tf} bars stored for this period</text>`;
     s += `<rect x="${LX}" y="${top}" width="${PW}" height="${zh}" fill="none" stroke="${sel ? '#3b82c4' : '#2a323c'}" stroke-width="${sel ? 2 : 1}"/>`;
   });
   // ----- date axis, pin, cursor -----
-  const withTime = win[1] <= 7, withYear = win[1] > 91;
+  const span = base[i1].ts - base[i0].ts, withTime = intraday && span <= 8 * DAY, withYear = span > 91 * DAY;
   for (let k = 0; k <= 8; k++) {
     const px = Math.min(PW, k / 8 * PW), i = pxIndex(px);
     s += `<line x1="${LX + px}" x2="${LX + px}" y1="${PT}" y2="${SVG_H - 26}" stroke="#fff" opacity="0.05"/>`;
-    s += `<text x="${LX + px}" y="${SVG_H - 10}" font-size="11" text-anchor="${k === 0 ? 'start' : k === 8 ? 'end' : 'middle'}" fill="#8b97a8">${fmtET(study.clock(i), withTime, withYear)}</text>`;
+    s += `<text x="${LX + px}" y="${SVG_H - 10}" font-size="11" text-anchor="${k === 0 ? 'start' : k === 8 ? 'end' : 'middle'}" fill="#8b97a8">${fmtET(clockOf(i), withTime, withYear)}</text>`;
   }
-  if (pinned !== null && pinned >= i0 && pinned <= i1) {
-    const x = X(pinned) + (X(pinned + 1) - X(pinned)) / 2;
+  if (pinned !== null && pinned >= clockOf(i0) && pinned <= clockOf(i1)) {
+    const pi = Math.min(i1, lowerBound(base, pinned, (b) => Math.min(b.end, now())));
+    const x = (X(pi) + X(pi + 1)) / 2;
     s += `<line x1="${x}" x2="${x}" y1="${PT}" y2="${SVG_H - 26}" stroke="#d98a1f" stroke-width="1.5"/>`;
   }
   s += `<line id="cur" x1="0" x2="0" y1="${PT}" y2="${SVG_H - 26}" stroke="#3b82c4" stroke-width="1.5" opacity="0"/>`;
   svg.innerHTML = s;
   svg.querySelectorAll('.rowlabel').forEach((el) => {
-    if (el.dataset.tf) el.onclick = (e) => { e.stopPropagation(); chartTf = el.dataset.tf; draw(); };
+    if (el.dataset.tf) el.onclick = (e) => { e.stopPropagation(); setChart(el.dataset.tf, clockOf(i1)); };
   });
+}
+
+/** How long after a bar's end its reading still counts (longer = a gap in the data). */
+function staleAfter(tf) {
+  return { '5m': 4, '15m': 4, '30m': 4, '1h': 4, '2h': 4, '4h': 4, D: 5, W: 10, M: 40 }[tf] * DAY;
 }
 
 function svgX(e) {
@@ -284,24 +325,25 @@ function svgX(e) {
 }
 $('zones').addEventListener('mousemove', (e) => {
   const x = svgX(e), tip = $('tip'), cur = $('cur');
-  if (!study.H.length || x < LX || x > RX) { tip.style.display = 'none'; cur?.setAttribute('opacity', 0); return; }
-  const i = pxIndex(x - LX), t = study.clock(i);
+  if (!base.length || x < LX || x > RX) { tip.style.display = 'none'; cur?.setAttribute('opacity', 0); return; }
+  const i = pxIndex(x - LX), t = clockOf(i);
   cur.setAttribute('x1', x); cur.setAttribute('x2', x); cur.setAttribute('opacity', 0.8);
-  let h = `<b>${fmtET(t, true)} ET</b> · ${study.symbol} ${study.H[i].c.toFixed(2)}<table>`;
-  for (const { tf, size } of TFS) {
-    const b = size && study.finishedAt(tf, t);
+  let h = `<b>${fmtET(t, true)} ET</b> · ${study.symbol} ${base[i].c.toFixed(2)}<table>`;
+  for (const { tf } of TFS) {
+    let b = study.finishedAt(tf, t);
+    if (b && t - b.end > staleAfter(tf)) b = null;
     h += b && b.zone !== undefined
       ? `<tr><td><b>${tf}</b></td><td><span class="sw" style="background:${ZCOL[b.zone]}"></span>${ZNAME[b.zone]}</td><td>z ${b.z.toFixed(2)}</td><td>${b.dir !== undefined ? ARROW[b.dir] : '–'}</td><td>${b.slope !== undefined ? SLOPE[b.slope] : ''}</td></tr>`
-      : `<tr><td><b>${tf}</b></td><td colspan="4" style="color:#5b6573">${size ? 'not enough history' : 'no data'}</td></tr>`;
+      : `<tr><td><b>${tf}</b></td><td colspan="4" style="color:#5b6573">no data at this time</td></tr>`;
   }
-  const tip2 = tip, rect = $('zones-host').getBoundingClientRect();
-  tip2.innerHTML = h + '</table>';
-  tip2.style.display = 'block';
+  const rect = $('zones-host').getBoundingClientRect();
+  tip.innerHTML = h + '</table>';
+  tip.style.display = 'block';
   let left = e.clientX - rect.left + 16;
   if (left > rect.width - 470) left = e.clientX - rect.left - 470;
-  tip2.style.left = `${left}px`;
-  tip2.style.top = `${Math.max(0, Math.min(e.clientY - rect.top + 10, rect.height - 270))}px`;
-  renderSnapshot(i);
+  tip.style.left = `${left}px`;
+  tip.style.top = `${Math.max(0, Math.min(e.clientY - rect.top + 10, rect.height - 270))}px`;
+  renderSnapshot(t);
 });
 $('zones').addEventListener('mouseleave', () => {
   $('tip').style.display = 'none';
@@ -310,29 +352,29 @@ $('zones').addEventListener('mouseleave', () => {
 });
 $('zones').addEventListener('click', (e) => {
   const x = svgX(e);
-  if (x < LX || x > RX) return;
-  const i = pxIndex(x - LX);
-  pinned = pinned === i ? null : i;
+  if (!base.length || x < LX || x > RX) return;
+  const t = clockOf(pxIndex(x - LX));
+  pinned = pinned === t ? null : t;
   draw();
   renderSnapshot(pinned);
 });
 
 // --- snapshot: all timeframes at one moment (pinned, hovered, or latest) ----
-function renderSnapshot(i) {
-  const H = study.H;
-  if (!H.length) return;
-  const at = i === null || i === undefined ? H.length - 1 : i;
-  const t = study.clock(at);
-  $('snap-when').textContent = `${fmtET(t, true)} ET${i === pinned && pinned !== null ? ' (pinned: click again to unpin)' : i === null || i === undefined ? ' (latest)' : ''}`;
+function renderSnapshot(at) {
+  if (!study.H.length) return;
+  const latest = at === null || at === undefined;
+  const t = latest ? now() : at;
+  $('snap-when').textContent = `${fmtET(t, true)} ET${!latest && at === pinned ? ' (pinned: click again to unpin)' : latest ? ' (now)' : ''}`;
   const pos = (z) => (Math.max(-2, Math.min(2, z)) + 2) / 4 * 100;
   const bands = [[-2, -1, ZCOL[4]], [-1, -0.2, ZCOL[3]], [-0.2, 0.2, ZCOL[2]], [0.2, 1, ZCOL[1]], [1, 2, ZCOL[0]]]
     .map(([a, b, c]) => `<div class="z" style="left:${pos(a)}%;width:${pos(b) - pos(a)}%;background:${c}"></div>`).join('')
     + [-1, 0, 1].map((v) => `<div class="tick" style="left:${pos(v)}%"></div>`).join('');
-  $('snapshot').innerHTML = TFS.map(({ tf, size, group }) => {
-    const b = size && study.finishedAt(tf, t);
+  $('snapshot').innerHTML = TFS.map(({ tf, group }) => {
+    let b = study.finishedAt(tf, t);
+    if (b && t - b.end > staleAfter(tf)) b = null;
     const head = group ? `<div class="snap-group">${group}</div>` : '';
     if (!b || b.zone === undefined) {
-      return `${head}<div class="snap-row nodata"><div class="snap-tf">${tf}</div><div class="gauge">${bands}</div><div></div><div></div><div></div><div>${size ? 'not enough history' : 'no stored minute data'}</div></div>`;
+      return `${head}<div class="snap-row nodata"><div class="snap-tf">${tf}</div><div class="gauge">${bands}</div><div></div><div></div><div></div><div>no ${tf} data at this time</div></div>`;
     }
     return `${head}<div class="snap-row"><div class="snap-tf">${tf}</div><div class="gauge">${bands}<div class="dot" style="left:${pos(b.z)}%"></div></div>`
       + `<div>z ${b.z.toFixed(2)}</div><div style="font-size:18px">${b.dir === undefined ? '–' : ARROW[b.dir].replace(/ \w+</, '<')}</div>`
@@ -348,7 +390,6 @@ async function start() {
     $('status').textContent = `Could not load: ${e.message}`;
     return;
   }
-  renderWin();
   load(symbols.includes('QQQ') ? 'QQQ' : symbols[0]);
 }
 start();

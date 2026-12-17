@@ -13,6 +13,7 @@
   .study-top a { color: var(--blue); text-decoration: none; font-size: 14px; }
   .controls { display: flex; gap: 20px; flex-wrap: wrap; align-items: center; margin: 10px 0; font-size: 14px; color: var(--muted); }
   .controls button { border: 1px solid var(--line); background: var(--panel-2); color: var(--text); border-radius: 6px; padding: 3px 10px; cursor: pointer; font: inherit; font-size: 13px; }
+  .controls button:disabled { opacity: .35; cursor: not-allowed; }
   .controls button.on { background: var(--blue); border-color: var(--blue); color: #fff; }
   .controls input[type=range] { width: 320px; vertical-align: middle; }
   .legend { font-size: 13px; display: flex; gap: 14px; flex-wrap: wrap; margin: 6px 0; color: var(--muted); }
@@ -59,6 +60,7 @@
   <section class="panel">
     <div class="panel-head"><h2>Zones over time</h2></div>
     <div class="controls">
+      <div>Chart timeframe: <span id="chart-tf"></span></div>
       <div>Window: <span id="win"></span></div>
       <div>Move back in time: <button id="back">◀</button> <input type="range" id="pan"> <button id="fwd">▶</button> <span id="panlabel"></span></div>
     </div>
@@ -70,7 +72,7 @@
       <span><span class="sw" style="background:#c62828"></span>Below lower</span>
       <span>· bar under each row = direction: <b style="color:#4ade80">rising</b> · <b>flat</b> · <b style="color:#f87171">falling</b></span>
     </div>
-    <p class="muted-note">Each row shows its timeframe's <b>last finished bar</b>. Hover to read every timeframe at once, click to pin a moment, and click a timeframe's name to chart it on top.</p>
+    <p class="muted-note">Each row shows its timeframe's <b>last finished bar</b>. Pick the chart's timeframe with the buttons (or click a row's name). The slider reaches back as far as that timeframe has data. Hover to read every timeframe at once, and click to pin a moment. A dark row means no stored bars for that timeframe at that time.</p>
     <div class="host" id="zones-host"><svg id="zones"></svg><div class="tip" id="tip"></div></div>
   </section>
 

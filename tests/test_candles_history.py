@@ -38,6 +38,17 @@ def test_2h_bars_align_to_midnight_central():
     assert [datetime.fromtimestamp(b.ts, ET).hour for b in out] == [9, 11]
 
 
+def test_minute_buckets_build_5_15_30_minute_bars():
+    start = _ts(2026, 3, 2, 10)
+    minutes = [_bar(start + 60 * m, 100 + m, 101 + m, 99 + m, 100 + m)
+               for m in range(30)]
+    assert [b.ts for b in aggregate(minutes, "5min")] == [start + 300 * k for k in range(6)]
+    fifteen = aggregate(minutes, "15min")
+    assert len(fifteen) == 2 and fifteen[0].open == 100 and fifteen[0].close == 114
+    assert fifteen[0].high == 115 and fifteen[0].low == 99
+    assert len(aggregate(minutes, "30min")) == 1
+
+
 class _Ibkr:
     name = "ibkr:U1"
     connected = True

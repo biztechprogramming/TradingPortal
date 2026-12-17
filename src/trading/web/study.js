@@ -69,6 +69,9 @@ function etMinute(ts) {
   return (((Math.floor(ts / 60) % 1440) + etOffset.get(day)) % 1440 + 1440) % 1440;
 }
 const RTH_OPEN = 570, RTH_CLOSE = 960;   // 9:30 and 4:00pm Eastern
+//: Hour-based regular-hours bars run 9am–5pm: the 9am and 4pm clock hours
+//: carry 9:00–9:30 pre-market and 4–5pm after-hours trading, by choice.
+const HOURLY_OPEN = 540, HOURLY_CLOSE = 1020;
 
 /** When a bar is finished: hour buckets by length; D/W at the 4pm close; M at the next month. */
 function endOf(tf, bar) {
@@ -92,8 +95,12 @@ function features(tf, rows, rth = false) {
   const trs = [];
   bars.forEach((b, i) => {
     b.end = endOf(tf, b);
-    // Regular hours only: an intraday bar is done at the 4pm close at the latest.
-    if (rth && !['D', 'W', 'M'].includes(tf)) b.end = Math.min(b.end, b.ts + (RTH_CLOSE - etMinute(b.ts)) * 60);
+    // Regular hours only: minute bars are done by the 4pm close, hour-based
+    // bars by 5pm (they keep the 4–5pm hour).
+    if (rth && !['D', 'W', 'M'].includes(tf)) {
+      const close = ['5m', '15m', '30m'].includes(tf) ? RTH_CLOSE : HOURLY_CLOSE;
+      b.end = Math.min(b.end, b.ts + (close - etMinute(b.ts)) * 60);
+    }
     const pc = i ? bars[i - 1].c : b.c;
     const tr = Math.max(b.h - b.l, Math.abs(b.h - pc), Math.abs(b.l - pc));
     trs.push(tr); cs += b.c; ts += tr;
@@ -117,15 +124,14 @@ function lowerBound(a, v, key = (b) => b.ts) {
 }
 
 /** Regular-hours rows: minute bars between 9:30 and 4:00; hourly bars that
- *  start 9am–3pm, then 2h/4h rebuilt from those on the same clock as the
- *  extended chart (1am, 5am, 9am, 1pm … Eastern). The 9am hourly bar is the
- *  stored clock-hour bar, so it includes 9:00–9:30 pre-market trading. */
+ *  start 9am–4pm (so 9:00–9:30 and 4–5pm are in), then 2h/4h rebuilt from
+ *  those on the same clock as the extended chart (1am, 5am, 9am, 1pm … ET). */
 function rthRows(raw) {
   const out = { D: raw.D, W: raw.W, M: raw.M };
   for (const tf of ['5m', '15m', '30m']) {
     out[tf] = raw[tf].filter((r) => { const m = etMinute(r[0]); return m >= RTH_OPEN && m < RTH_CLOSE; });
   }
-  out['1h'] = raw['1h'].filter((r) => { const m = etMinute(r[0]); return m >= 540 && m < RTH_CLOSE; });
+  out['1h'] = raw['1h'].filter((r) => { const m = etMinute(r[0]); return m >= HOURLY_OPEN && m < HOURLY_CLOSE; });
   for (const [tf, n] of [['2h', 2], ['4h', 4]]) {
     const rows = [];
     let key = null;
@@ -206,7 +212,7 @@ function renderSession() {
   const opts = [['ext', 'Extended hours'], ['rth', 'Regular hours only']];
   $('session').innerHTML = opts.map(([v, l]) => `<button class="${v === session ? 'on' : ''}" data-v="${v}">${l}</button>`).join(' ');
   $('session-note').textContent = session === 'rth'
-    ? '9:30–4:00 ET only; Keltner is recomputed on those bars. Hourly history is stored by clock hour, so the 9am bar also holds 9:00–9:30 pre-market.'
+    ? 'Minute charts 9:30–4:00 ET; 1h/2h/4h 9am–5pm ET (includes 9:00–9:30 pre-market and 4–5pm after-hours). Keltner is recomputed on those bars.'
     : '';
   $('session').querySelectorAll('button').forEach((b) => b.onclick = () => {
     if (b.dataset.v === session || !study.raw) return;

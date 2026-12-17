@@ -69,8 +69,7 @@ function etMinute(ts) {
   return (((Math.floor(ts / 60) % 1440) + etOffset.get(day)) % 1440 + 1440) % 1440;
 }
 const RTH_OPEN = 570, RTH_CLOSE = 960;   // 9:30 and 4:00pm Eastern
-//: Hour-based regular-hours bars run 9am–5pm: the 9am and 4pm clock hours
-//: carry 9:00–9:30 pre-market and 4–5pm after-hours trading, by choice.
+//: Regular-hours hourly bars run 9am–5pm, keeping 9:00–9:30 and 4–5pm by choice.
 const HOURLY_OPEN = 540, HOURLY_CLOSE = 1020;
 
 /** When a bar is finished: hour buckets by length; D/W at the 4pm close; M at the next month. */
@@ -123,9 +122,7 @@ function lowerBound(a, v, key = (b) => b.ts) {
   return lo;
 }
 
-/** Regular-hours rows: minute bars between 9:30 and 4:00; hourly bars that
- *  start 9am–4pm (so 9:00–9:30 and 4–5pm are in), then 2h/4h rebuilt from
- *  those on the same clock as the extended chart (1am, 5am, 9am, 1pm … ET). */
+/** Regular hours: minute bars 9:30–4:00; hourly 9am–5pm, with 2h/4h rebuilt on the 1/5/9/13 ET clock. */
 function rthRows(raw) {
   const out = { D: raw.D, W: raw.W, M: raw.M };
   for (const tf of ['5m', '15m', '30m']) {
@@ -166,25 +163,60 @@ const study = window.study = {
     const i = lowerBound(a, t + 1e-9) - 1;
     return i >= 0 ? a[i] : null;
   },
-  /** "As of" time of hourly bar i: its close, or now while it is forming. */
-  clock(i) { return Math.min(this.H[i].ts + 3600, Date.now() / 1000); },
-};
+  };
 
 // --- loading ---------------------------------------------------------------
+/** Every timeframe's rows. 1h and 1d refresh first, since 2h/4h/W/M are built from them; minute bars are read as stored. */
+async function fetchSeries(symbol, days) {
+  const ask = async (t, fresh) => {
+    const body = await api(`/api/candles?symbol=${encodeURIComponent(symbol)}&bar_size=${t.size}`
+      + `&days=${days}&max_bars=200000&refresh=${fresh}`);
+    return [t.tf, body.bars || []];
+  };
+  const sized = TFS.filter((t) => t.size), source = (t) => t.size === '1h' || t.size === '1d';
+  const first = await Promise.all(sized.filter(source).map((t) => ask(t, true)));
+  const rest = await Promise.all(sized.filter((t) => !source(t)).map((t) => ask(t, false)));
+  return Object.fromEntries([...first, ...rest]);
+}
+
+const UPDATE_MS = 60000;   // pull the newest bars every minute so the page never goes stale
+let updating = false;
+/** Merge recent bars in; at the right edge the view follows the newest bar, otherwise it stays put. */
+async function update() {
+  if (updating || !study.raw || document.hidden) return;
+  updating = true;
+  const symbol = study.symbol;
+  try {
+    const fresh = await fetchSeries(symbol, 45);
+    if (symbol !== study.symbol) return;
+    for (const [tf, got] of Object.entries(fresh)) {
+      const rows = got.slice(1);   // the oldest row may be a partial week/month/4h
+      if (!rows.length) continue;
+      const old = study.raw[tf] || [];
+      study.raw[tf] = old.slice(0, lowerBound(old, rows[0][0], (r) => r[0])).concat(rows);
+    }
+    const atEnd = !base.length || +$('pan').value >= +$('pan').max;
+    const keep = atEnd ? Infinity : clockOf(i1);
+    buildSeries();
+    setChart(chartTf, keep);
+    renderSnapshot(pinned);
+    if (window.onStudyData) window.onStudyData();
+    $('updated').textContent = `· updated ${fmtET(now(), true)} ET`;
+  } catch (e) {
+    $('updated').textContent = `· update failed: ${e.message}`;
+  } finally {
+    updating = false;
+  }
+}
+setInterval(update, UPDATE_MS);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) update(); });
+
 async function load(symbol) {
   study.symbol = symbol;
   renderSymbols();
   $('status').textContent = `loading ${symbol} history…`;
   try {
-    const got = await Promise.all(TFS.filter((t) => t.size).map(async (t) => {
-      // Minute bars come from the dashboard's own 1-minute series; the page
-      // never asks the broker for them.
-      const fresh = t.size === '1h' || t.size === '1d';
-      const body = await api(`/api/candles?symbol=${encodeURIComponent(symbol)}&bar_size=${t.size}`
-        + `&days=25000&max_bars=200000&refresh=${fresh}`);
-      return [t.tf, body.bars || []];
-    }));
-    study.raw = Object.fromEntries(got);
+    study.raw = await fetchSeries(symbol, 25000);
     buildSeries();
     if (study.H.length < 50) throw new Error(`not enough hourly history for ${symbol}`);
     const m5 = study.series['5m'];

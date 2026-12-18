@@ -166,14 +166,17 @@ const study = window.study = {
   };
 
 // --- loading ---------------------------------------------------------------
-/** Every timeframe's rows. 1h and 1d refresh first, since 2h/4h/W/M are built from them; minute bars are read as stored. */
+/** Every timeframe's rows. 1h, 1d and 5min refresh first, since 2h/4h/W/M and 15m/30m are built
+ *  from the same stored series. The minute series is otherwise only kept fresh by the dashboard's
+ *  quote poll, and only for the traded symbols; the server bounds its refresh to the session window. */
 async function fetchSeries(symbol, days) {
   const ask = async (t, fresh) => {
     const body = await api(`/api/candles?symbol=${encodeURIComponent(symbol)}&bar_size=${t.size}`
       + `&days=${days}&max_bars=200000&refresh=${fresh}`);
     return [t.tf, body.bars || []];
   };
-  const sized = TFS.filter((t) => t.size), source = (t) => t.size === '1h' || t.size === '1d';
+  const sized = TFS.filter((t) => t.size);
+  const source = (t) => t.size === '1h' || t.size === '1d' || t.size === '5min';
   const first = await Promise.all(sized.filter(source).map((t) => ask(t, true)));
   const rest = await Promise.all(sized.filter((t) => !source(t)).map((t) => ask(t, false)));
   return Object.fromEntries([...first, ...rest]);

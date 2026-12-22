@@ -187,6 +187,10 @@ class Broker(abc.ABC):
     def is_paper_account(self) -> bool:
         return bool(self._account and self._account.is_paper)
 
+    def display_state(self) -> tuple[list[Position], Balances, list[Order]]:
+        """Positions, balances and open orders, for showing only."""
+        return self.get_positions(), self.get_available_cash(), self.get_open_orders()
+
     def get_position(self, symbol: str) -> Position | None:
         for p in self.get_positions():
             if p.symbol.upper() == symbol.upper():

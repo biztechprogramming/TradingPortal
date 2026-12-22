@@ -26,6 +26,7 @@ MAX_WAIT_SECONDS = 30.0
 
 _cond = threading.Condition()
 _active = 0
+_epoch = 0
 _local = threading.local()
 
 
@@ -36,17 +37,19 @@ def _marked() -> bool:
 @contextmanager
 def trading() -> Iterator[None]:
     """Run the block as order work: other broker reads wait for it."""
-    global _active
+    global _active, _epoch
     before = _marked()
     _local.on = True
     with _cond:
         _active += 1
+        _epoch += 1
     try:
         yield
     finally:
         _local.on = before
         with _cond:
             _active -= 1
+            _epoch += 1
             _cond.notify_all()
 
 
@@ -81,9 +84,20 @@ def order_work(fn: Callable[..., T]) -> Callable[..., T]:
     return run
 
 
+def is_order_thread() -> bool:
+    """True on a thread doing order work or a health check."""
+    return _marked()
+
+
 def is_trading() -> bool:
     with _cond:
         return _active > 0
+
+
+def epoch() -> int:
+    """Changes whenever order work starts or ends, so shared reads expire."""
+    with _cond:
+        return _epoch
 
 
 def wait_turn(max_wait: float = MAX_WAIT_SECONDS) -> None:

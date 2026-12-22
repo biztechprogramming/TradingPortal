@@ -32,13 +32,15 @@ import base64
 import json
 import logging
 import os
+import re
 import stat
 import threading
 import time
 from collections import deque
+from dataclasses import replace
 from datetime import date, datetime, time as dtime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import httpx
 
@@ -67,6 +69,7 @@ from ..models import (
 )
 from ..validation import wants_outside_rth
 from .base import Broker, mask_account, normalize_state
+from .schwab_bulk import budget_for, reads_for
 
 #: Activity types worth pulling for NAV reconstruction. Trades move value
 #: between cash and positions; the transfer types are the ones that change
@@ -119,6 +122,8 @@ STATUS_MAP: dict[str, OrderState] = {
 
 #: Schwab documents up to 120 order requests/min/account. We stay under it.
 MAX_REQUESTS_PER_MINUTE = 100
+#: One broker for every symbol's quote: all accounts see the same market.
+QUOTE_GROUP = "schwab"
 _MUTATING_METHODS = frozenset({"POST", "PUT", "DELETE", "PATCH"})
 
 
@@ -175,6 +180,8 @@ class SchwabBroker(Broker):
     #: httpx.Client is thread-safe, so a command reads positions, cash and
     #: open orders at once instead of one after another.
     parallel_reads = True
+    #: Accounts in one group share the dashboard's quotes (one request).
+    quote_group = QUOTE_GROUP
 
     def __init__(
         self,
@@ -202,6 +209,10 @@ class SchwabBroker(Broker):
         self._req_times: deque[float] = deque()
         self._rate_lock = threading.Lock()
         self._auth_lock = threading.Lock()
+        token_path = Path(settings.schwab_token_path_for(login)).absolute()
+        # The request limit belongs to the app, whichever login is asking.
+        self.read_budget = budget_for(str(token_path.parent))
+        self._login_reads = reads_for(str(token_path))
 
     # --- auth -------------------------------------------------------------
 
@@ -298,6 +309,10 @@ class SchwabBroker(Broker):
         retries: int = 2,
     ) -> httpx.Response:
         priority.wait_turn()
+        if priority.is_order_thread():
+            self.read_budget.record()
+        else:
+            self.read_budget.wait()
         self._throttle(method)
         headers = {"Authorization": f"Bearer {self._access_token()}"}
         if json_body is not None:
@@ -305,6 +320,8 @@ class SchwabBroker(Broker):
 
         last_exc: Exception | None = None
         for attempt in range(retries + 1):
+            if attempt:
+                priority.wait_turn()   # an order may have started meanwhile
             try:
                 resp = self._client.request(
                     method, path, params=params, json=json_body, headers=headers
@@ -323,6 +340,10 @@ class SchwabBroker(Broker):
             else:
                 if resp.status_code == 429:
                     retry_after = float(resp.headers.get("Retry-After", 2))
+                    log.warning("Schwab rate limited %s %s (%d requests in the "
+                                "last minute)", method, path.split("?")[0].split("/accounts")[0],
+                                self.read_budget.used())
+                    self.read_budget.pause(retry_after)
                     if attempt >= retries:
                         raise RateLimited(
                             f"Schwab rate limited {method} {path}", retry_after
@@ -447,7 +468,10 @@ class SchwabBroker(Broker):
         return body.get("securitiesAccount", body) or {}
 
     def get_positions(self) -> list[Position]:
-        payload = self._account_payload("positions")
+        return self._positions_from(self._account_payload("positions"))
+
+    @staticmethod
+    def _positions_from(payload: dict[str, Any]) -> list[Position]:
         out: list[Position] = []
         for raw in payload.get("positions", []) or []:
             instrument = raw.get("instrument", {}) or {}
@@ -474,7 +498,10 @@ class SchwabBroker(Broker):
         return out
 
     def get_available_cash(self) -> Balances:
-        payload = self._account_payload(None)
+        return self._balances_from(self._account_payload(None))
+
+    @staticmethod
+    def _balances_from(payload: dict[str, Any]) -> Balances:
         current = payload.get("currentBalances", {}) or {}
         account_type = str(payload.get("type", "")).upper()
 
@@ -530,6 +557,60 @@ class SchwabBroker(Broker):
         if not entry:
             raise InvalidQuoteError(f"Schwab returned no quote for {symbol}")
         return _parse_quote(symbol.upper(), entry)
+
+    def get_quotes(self, symbols: Sequence[str]) -> dict[str, Quote]:
+        """Display quotes for many symbols in one request.
+
+        Indexes and futures are fine here because nothing trades on them.
+        A symbol Schwab does not know is simply left out.
+        """
+        wires = {_wire_symbol(s): s.upper() for s in symbols}
+        body = self._request(
+            "GET", "/marketdata/v1/quotes",
+            params={"symbols": ",".join(wires)}).json() or {}
+        out: dict[str, Quote] = {}
+        for key, entry in body.items():
+            symbol = wires.get(key)
+            if symbol is None and key.startswith("/"):
+                # "/NQ" is answered under its front month, e.g. "/NQH27".
+                symbol = next((s for w, s in wires.items() if w.startswith("/")
+                               and re.fullmatch(re.escape(w) + r"[A-Z]\d{1,2}", key)), None)
+            if symbol is None or not isinstance(entry, dict):
+                continue
+            try:
+                quote = _parse_quote(symbol, entry)
+            except (InvalidQuoteError, TypeError, ValueError):
+                continue
+            if key.startswith("/"):
+                quote = replace(quote, contract=_contract_of(key, entry))
+            out[symbol] = quote
+        return out
+
+    def display_state(self) -> tuple[list[Position], Balances, list[Order]]:
+        """Positions, balances and open orders for the dashboard.
+
+        One request covers every account under this login. If Schwab's answer
+        leaves this account out, it is asked for on its own.
+        """
+        if not self._account_hash:
+            raise BrokerAuthError("Schwab broker is not connected")
+        now = time.time()
+        params = {"fromEnteredTime": _iso(now - 7 * 86400),
+                  "toEnteredTime": _iso(now + 86400), "maxResults": 3000}
+        try:
+            payload = self._login_reads.accounts(self._request).get(self._account_hash)
+            orders = self._login_reads.orders(self._request, params)
+        except BrokerAuthError:
+            raise
+        except Exception as exc:
+            log.info("Schwab all-accounts read failed, reading one: %s", exc)
+            payload = None
+        if payload is None:
+            return self.get_positions(), self.get_available_cash(), self.get_open_orders()
+        self._last_ok = time.monotonic()
+        parsed = [_parse_order(o, self.name) for o in orders.get(self._account_hash, [])]
+        return (self._positions_from(payload), self._balances_from(payload),
+                [o for o in parsed if o.state.is_open])
 
     def get_open_orders(self) -> list[Order]:
         if not self._account_hash:
@@ -710,8 +791,7 @@ class SchwabBroker(Broker):
             return None   # a futures root is not a Schwab equity symbol
         frequency = native.get(bar_size, 30)
         daily = bar_size == "1d"
-        # Schwab names an index with a leading "$"; plain NDX finds nothing.
-        wire = f"${symbol.upper()}" if symbol.upper() in SCHWAB_INDEXES else symbol.upper()
+        wire = _wire_symbol(symbol)
 
         resp = self._request(
             "GET",
@@ -830,6 +910,21 @@ def discover_schwab_accounts(
     finally:
         if client is None:
             probe.close()
+
+
+def _wire_symbol(symbol: str) -> str:
+    """Schwab's spelling: "$NDX" for an index, "/NQ" for a future."""
+    symbol = symbol.upper()
+    if symbol in SCHWAB_INDEXES:
+        return f"${symbol}"
+    return f"/{symbol}" if symbol in FUTURES_ROOTS else symbol
+
+
+def _contract_of(key: str, entry: dict[str, Any]) -> str:
+    """The front month behind a futures quote as IBKR writes it: NQH7."""
+    active = str((entry.get("reference") or {}).get("futureActiveSymbol") or key)
+    match = re.fullmatch(r"/([A-Z]+[FGHJKMNQUVXZ])\d?(\d)", active)
+    return match.group(1) + match.group(2) if match else ""
 
 
 def _instance_name(login: str, account: Account | None) -> str:

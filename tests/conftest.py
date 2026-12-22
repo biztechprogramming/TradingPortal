@@ -14,6 +14,15 @@ from trading.models import TradingMode
 from trading.orchestrator import TradingService
 
 
+@pytest.fixture(autouse=True)
+def _fresh_schwab_budget():
+    """The Schwab request budget is process-wide; tests must not share it."""
+    from trading.brokers import schwab_bulk
+
+    schwab_bulk._budgets.clear()
+    schwab_bulk._logins.clear()
+
+
 def make_settings(tmp_path: Path, **overrides) -> Settings:
     """A fast, permissive-but-valid configuration for tests."""
     defaults = dict(

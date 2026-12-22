@@ -19,6 +19,7 @@ from . import priority
 from .audit import AuditLog, new_command_id, setup_logging
 from .backfill import Backfiller
 from .candles import CandleService, CandleStore
+from .display import CandleRefresher, Shared
 from .brokers import build_brokers, verify_environment
 from .brokers.base import Broker
 from .config import Settings
@@ -94,10 +95,11 @@ class TradingService:
         self.nav = NavLedger(settings.state_dir / "nav_history.jsonl")
         self.candle_store = CandleStore(settings.state_dir / "candles.db")
         self.candles = CandleService(settings, self.candle_store)
-        #: Last fine-series refresh per symbol. The dashboard polls the ladder
-        #: every few seconds; without this each poll would make a broker round
-        #: trip per symbol just to re-read minute bars that have not changed.
-        self._session_refreshed: dict[str, float] = {}
+        #: Downloads bars in the background; chart requests never wait on it.
+        self.refresher = CandleRefresher(
+            self.candles, lambda: list(self.brokers.values()), self._has_live_quote)
+        #: One account read shared by the status, holdings and ladder panels.
+        self._account_reads = Shared()
         #: Short-lived quote memo for the *display* paths only. See
         #: :meth:`display_quote`.
         self._quote_memo: dict[str, tuple[float, Any, str | None]] = {}
@@ -175,6 +177,7 @@ class TradingService:
             with self._snap_lock:
                 self._snap_inflight.clear()
                 self._snap_last.clear()
+            self._account_reads.clear()
             self._fills_cache.clear()
             self.health.forget()
             errors = self.connect_all()
@@ -196,7 +199,11 @@ class TradingService:
 
         Returns ``(quote, error)``; exactly one is set.
         """
-        key = f"{broker.name}:{symbol.upper()}"
+        # Accounts at one broker see the same market, so they share quotes,
+        # and one request brings every chart symbol at once.
+        group = getattr(broker, "quote_group", None)
+        key = f"{group or broker.name}:{symbol.upper()}"
+        job = f"{group}:*" if group else key
         if ttl is None:
             ttl = self.settings.quote_display_ttl_seconds
         now = time.time()
@@ -204,14 +211,16 @@ class TradingService:
             cached = self._quote_memo.get(key)
             if cached and now - cached[0] < ttl:
                 return cached[1], cached[2]
-            if key in self._quote_inflight:
+            if job in self._quote_inflight:
                 # Someone is already asking the broker; never stack a second
                 # slow call behind it.
                 return (cached[1], cached[2]) if cached else (None, "quote loading")
             inflight, memo = self._quote_inflight, self._quote_memo
-            inflight.add(key)
+            inflight.add(job)
 
         def fetch() -> tuple[Any, str | None]:
+            if group:
+                return fetch_all()
             try:
                 quote = broker.get_quote(symbol)
                 entry = (time.time(), quote, None)
@@ -224,6 +233,23 @@ class TradingService:
                 memo[key] = entry   # a pre-rebuild memo is simply dropped
             return entry[1], entry[2]
 
+        def fetch_all() -> tuple[Any, str | None]:
+            wanted = {symbol.upper(), *(s.upper() for s in self.settings.chart_symbols)}
+            quotes, failed = {}, None
+            try:
+                quotes = broker.get_quotes(sorted(wanted))
+            except Exception as exc:
+                failed = str(exc)
+            at = time.time()
+            with self._quote_memo_lock:
+                inflight.discard(job)
+                for s in wanted:
+                    memo[f"{group}:{s}"] = (
+                        at, quotes.get(s),
+                        None if s in quotes else failed or f"no quote for {s}")
+                entry = memo[key]
+            return entry[1], entry[2]
+
         if cached is None:
             return fetch()
         # Stale: show the last quote now and refresh it in the background, so
@@ -232,7 +258,26 @@ class TradingService:
         threading.Thread(target=fetch, name=f"quote-{key}", daemon=True).start()
         return cached[1], cached[2]
 
+    def _has_live_quote(self, symbol: str) -> bool:
+        """True when the quote poll already keeps this symbol's price live."""
+        symbol = symbol.upper()
+        if symbol in {s.upper() for s in self.settings.symbols}:
+            return True
+        with self._quote_memo_lock:
+            return any(entry[1] is not None and time.time() - entry[0] < 60
+                       for key, entry in self._quote_memo.items()
+                       if key.endswith(f":{symbol}"))
+
     # --- status -----------------------------------------------------------
+
+    #: Shorter than the dashboard's 10-second poll: each poll reads afresh,
+    #: but its panels share that one read.
+    ACCOUNT_READ_TTL_SECONDS = 5.0
+
+    def _account_state(self, broker: Broker) -> tuple[list[Any], Balances, list[Order]]:
+        """Positions, balances and open orders for showing, never for orders."""
+        return self._account_reads.get(
+            (broker.name, id(broker)), self.ACCOUNT_READ_TTL_SECONDS, broker.display_state)
 
     def snapshot_broker(self, broker: Broker) -> BrokerSnapshot:
         snapshot = BrokerSnapshot(
@@ -247,9 +292,8 @@ class TradingService:
                 broker.connect()
             snapshot.connected = broker.connected
             snapshot.account = broker.account
-            snapshot.positions = broker.get_positions()
-            snapshot.balances = broker.get_available_cash()
-            snapshot.open_orders = broker.get_open_orders()
+            snapshot.positions, snapshot.balances, snapshot.open_orders = (
+                self._account_state(broker))
             fund_only = self.fund_accounts.is_fund_only(broker.name)
             snapshot.balances = _less_unreserved_buys(
                 snapshot.balances, snapshot.open_orders,
@@ -518,8 +562,8 @@ class TradingService:
                 if not broker.connected:
                     broker.connect()
                 entry["account"] = broker.account.to_dict() if broker.account else None
-                entry["positions"] = [p.to_dict() for p in broker.get_positions()]
-                balances = broker.get_available_cash()
+                positions, balances, _ = self._account_state(broker)
+                entry["positions"] = [p.to_dict() for p in positions]
                 entry["balances"] = balances.to_dict()
             except Exception as exc:
                 entry["error"] = str(exc)
@@ -535,9 +579,25 @@ class TradingService:
         """Cached bars for one symbol, refreshing only the recent edge."""
         # Read-only accounts are perfectly good sources of market data, so
         # unlike order routing this uses every connected broker.
-        brokers = list(self.brokers.values())
-        return self.candles.series(brokers, symbol, days=days, refresh=refresh,
+        stored, fresh_days = self.candles.refresh_plan(bar_size, days)
+        if refresh:
+            self.refresher.request(symbol, stored, fresh_days)
+        body = self.candles.series([], symbol, days=days, refresh=False,
                                    bar_size=bar_size, max_bars=max_bars)
+        body["refresh"] = self.refresher.meta(symbol, stored)
+        #: True while newer bars are on their way: ask again shortly.
+        body["refreshing"] = self.refresher.running(symbol, stored)
+        return body
+
+    def recent_candles(self, symbol: str, days: int) -> dict[str, Any]:
+        """The newest bars of every timeframe in one answer (the Study page)."""
+        refreshing = False
+        for stored in ("1h", "1d", self.settings.session_bar_size):
+            self.refresher.request(
+                symbol, stored, self.candles.refresh_plan(stored, days)[1])
+            refreshing |= self.refresher.running(symbol, stored)
+        return {"symbol": symbol.upper(), "refreshing": refreshing,
+                "series": self.candles.recent(symbol, days)}
 
     #: IBKR allows 60 historical requests per 10 minutes; stay well under.
     HISTORY_PAUSE_SECONDS = 12.0
@@ -678,14 +738,22 @@ class TradingService:
         account); this is only the quote, so it can be polled every second.
         Display only, like ``display_quote``: never used to price an order.
         """
-        out: dict[str, Any] = {"generated_at": time.time(), "symbols": {}}
+        out: dict[str, Any] = {"generated_at": time.time(), "symbols": {},
+                               "reference": {}}
+        # Reference symbols are charted, never traded, so they are kept apart.
+        traded = {s.upper() for s in self.settings.symbols}
+        for symbol in self.settings.chart_symbols:
+            if symbol.upper() not in traded:
+                last = self._reference_quote(symbol.upper())
+                if last:
+                    out["reference"][symbol.upper()] = {"quote": last, "error": None}
         for symbol in self.settings.symbols:
             entry: dict[str, Any] = {"quote": None, "error": None}
             for broker in self.brokers.values():
                 if not broker.connected:
                     continue
                 quote, error = self.display_quote(
-                    broker, symbol, ttl=self.PICKER_QUOTE_TTL_SECONDS)
+                    broker, symbol, ttl=self._live_quote_ttl(broker))
                 if quote is None:
                     entry["error"] = error
                     continue
@@ -693,6 +761,34 @@ class TradingService:
                 break
             out["symbols"][symbol] = entry
         return out
+
+    def _live_quote_ttl(self, broker: Broker) -> float:
+        """Every second, or every two when the request limit is getting close."""
+        budget = getattr(broker, "read_budget", None)
+        busy = budget is not None and budget.busy()
+        return self.PICKER_QUOTE_TTL_SECONDS + (1.0 if busy else 0.0)
+
+    def _reference_quote(self, symbol: str) -> dict[str, Any] | None:
+        """A live price for a chart-only symbol, or its newest minute bar."""
+        source = next((b for b in self.brokers.values()
+                       if b.connected and getattr(b, "quote_group", None)), None)
+        if source is not None:
+            quote, _ = self.display_quote(source, symbol, ttl=self._live_quote_ttl(source))
+            # Around a roll two brokers can be on different contracts, and the
+            # price would jump by the gap between them.
+            ours = self.candle_store.version(symbol)
+            if quote is not None and quote.last > 0 and (
+                    not quote.contract or not ours or quote.contract == ours):
+                return quote.to_dict()
+        fine = self.settings.session_bar_size
+        self.refresher.request(symbol, fine, self.settings.session_days)
+        now = time.time()
+        bars = self.candle_store.bars(symbol, now - 300, now, fine)
+        if not bars:
+            return None
+        return {"symbol": symbol, "last": bars[-1].close, "bid": 0.0, "ask": 0.0,
+                "timestamp": min(now, bars[-1].ts + bar_seconds(fine) - 1),
+                "source": "bars"}
 
     def ladder(self) -> dict[str, Any]:
         """Session high/low and the rung list for each traded symbol.
@@ -746,16 +842,7 @@ class TradingService:
             fine = self.settings.session_bar_size
             bars = []
             try:
-                due = (
-                    time.time() - self._session_refreshed.get(symbol, 0.0)
-                    >= self.settings.session_refresh_seconds
-                )
-                if due:
-                    self.candles.refresh(
-                        list(self.brokers.values()), symbol,
-                        days=self.settings.session_days, bar_size=fine,
-                    )
-                    self._session_refreshed[symbol] = time.time()
+                self.refresher.request(symbol, fine, self.settings.session_days)
                 bars = self.candle_store.bars(
                     symbol,
                     time.time() - self.settings.session_days * 86400,
@@ -821,16 +908,17 @@ class TradingService:
                 if not broker.connected:
                     broker.connect()
                 account["connected"] = broker.connected
+                positions, balances, orders = self._account_state(broker)
+                traded = {s.upper() for s in self.settings.symbols}
+                held = {p.symbol.upper(): p.quantity for p in reversed(positions)}
                 account["open_orders"] = [
-                    o.to_dict()
-                    for o in broker.get_open_orders_for(set(self.settings.symbols))
+                    o.to_dict() for o in orders
+                    if o.symbol.upper() in traded and o.state.is_open
                 ]
                 account["positions"] = {
-                    sym: broker.get_position(sym).quantity
-                    if broker.get_position(sym) else 0.0
-                    for sym in self.settings.symbols
+                    sym: held.get(sym.upper(), 0.0) for sym in self.settings.symbols
                 }
-                account["cash_available"] = broker.get_available_cash().cash_available
+                account["cash_available"] = balances.cash_available
             except Exception as exc:
                 account["error"] = str(exc)
             out["accounts"][name] = account

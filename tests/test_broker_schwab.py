@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import httpx
 import pytest
 
+from trading import priority
 from trading.brokers.schwab import (
     SchwabBroker,
     _order_id_from_location,
@@ -371,8 +372,9 @@ def test_reads_never_wait_on_the_order_rate_limit(tmp_path, monkeypatch):
     broker = broker_with(lambda r: httpx.Response(200, json={}), tmp_path)
     slept: list[float] = []
     monkeypatch.setattr(schwab_mod.time, "sleep", lambda s: slept.append(s))
-    for _ in range(schwab_mod.MAX_REQUESTS_PER_MINUTE * 2):
-        broker._request("GET", "/marketdata/v1/quotes")
+    with priority.trading():            # a trade's own reads, however many
+        for _ in range(schwab_mod.MAX_REQUESTS_PER_MINUTE * 2):
+            broker._request("GET", "/marketdata/v1/quotes")
     assert slept == []
     for _ in range(schwab_mod.MAX_REQUESTS_PER_MINUTE):
         broker._throttle("POST")

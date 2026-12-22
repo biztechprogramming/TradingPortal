@@ -45,7 +45,42 @@ const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// --- orders go first ----------------------------------------------------------
+// A browser opens six connections to a server and queues the rest, across all
+// tabs. Reads still waiting for an answer could therefore hold an order back,
+// so sending one drops them, here and in every other open tab. The polls
+// simply ask again on their next tick.
+const ORDER_PATHS = ['/api/command', '/api/ladder/order', '/api/cancel-orders',
+  '/api/order/cancel', '/api/orders/price'];
+const openReads = new Set();
+const orderChannel = 'BroadcastChannel' in window ? new BroadcastChannel('orders') : null;
+function dropReads() {
+  for (const c of openReads) c.abort();
+  openReads.clear();
+}
+if (orderChannel) orderChannel.onmessage = (e) => { if (e.data === 'start') dropReads(); };
+
 async function api(path, options = {}) {
+  if (!options.method) {
+    const reading = new AbortController();
+    openReads.add(reading);
+    try {
+      return await request(path, { ...options, signal: reading.signal });
+    } finally {
+      openReads.delete(reading);
+    }
+  }
+  if (!ORDER_PATHS.includes(path)) return request(path, options);
+  dropReads();
+  orderChannel?.postMessage('start');
+  try {
+    return await request(path, options);
+  } finally {
+    orderChannel?.postMessage('end');
+  }
+}
+
+async function request(path, options) {
   const res = await fetch(path, {
     ...options,
     headers: {
@@ -951,9 +986,12 @@ function candleSymbols() {
     : [longSymbol, shortSymbol];
 }
 
-async function refreshCandles(refresh = true) {
+let candleRetry = null;
+async function refreshCandles(refresh = true, tries = 0) {
   if (!TOKEN) return;
+  clearTimeout(candleRetry);
   try {
+    let waiting = false;
     const results = await Promise.all(
       candleSymbols().map((sym) =>
         api(`/api/candles?symbol=${encodeURIComponent(sym)}&refresh=${refresh}`
@@ -964,6 +1002,10 @@ async function refreshCandles(refresh = true) {
     // A reply for an interval or range the user has since left is dropped.
     for (const [sym, body] of results) {
       if (body && body.bar_size === barSize) {
+        // The server answers at once from its stored bars and downloads newer
+        // ones behind it, so ask again shortly for those.
+        if (body.refreshing) waiting = true;
+        keepLiveBar(candleData[sym], body);
         candleData[sym] = body;
         applyLiveQuote(sym);   // the cached bars can trail the live quote
       }
@@ -976,6 +1018,9 @@ async function refreshCandles(refresh = true) {
         : '';
     }
     renderCandles();
+    if (waiting && tries < 4) {
+      candleRetry = setTimeout(() => refreshCandles(false, tries + 1), 2500);
+    }
   } catch (err) {
     console.error(err);
   }
@@ -984,10 +1029,24 @@ async function refreshCandles(refresh = true) {
 // --- live last candle ---------------------------------------------------------
 // Between the minute-by-minute bar downloads, the newest candle follows the
 // live quote: its close moves, its high and low stretch. The next download
-// replaces it with the broker's own bar. Only the traded symbols have a quote.
+// replaces it with the broker's own bar. Chart-only symbols use a live quote
+// where a broker has one, otherwise their newest minute bar.
 
 const BAR_SECONDS = { '1h': 3600, '4h': 14400, '1d': 86400, '1w': 7 * 86400, '1mo': 31 * 86400 };
 const liveQuotes = {};
+
+/** Stored bars can be a minute old: keep what the forming candle has since done. */
+function keepLiveBar(old, fresh) {
+  const was = old?.bar_size === fresh.bar_size ? old.bars?.[old.bars.length - 1] : null;
+  const now = fresh.bars?.[fresh.bars.length - 1];
+  if (!was || !now || (was[0] + BAR_SECONDS[fresh.bar_size]) * 1000 < Date.now()) return;
+  if (was[0] > now[0]) {
+    fresh.bars.push(was);
+  } else if (was[0] === now[0]) {
+    now[2] = Math.max(now[2], was[2]);
+    now[3] = Math.min(now[3], was[3]);
+  }
+}
 
 function applyLiveQuote(sym) {
   const q = liveQuotes[sym];
@@ -1029,7 +1088,7 @@ async function refreshLiveCandles() {
     const res = await api('/api/quotes');
     if (res.status !== 200 || !res.body) return;
     let changed = false;
-    for (const [sym, e] of Object.entries(res.body.symbols || {})) {
+    for (const [sym, e] of Object.entries({ ...res.body.reference, ...res.body.symbols })) {
       if (!e.quote) continue;
       liveQuotes[sym] = e.quote;
       if (applyLiveQuote(sym)) changed = true;
@@ -2653,7 +2712,10 @@ setInterval(() => {
 // and the account cards are the only place they show.
 setInterval(refresh, 10000);
 refreshCandles();
-setInterval(() => { if (!busy) refreshCandles(); }, 60000);
+setInterval(() => { if (!busy && !document.hidden) refreshCandles(); }, 60000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !busy) refreshCandles();
+});
 setInterval(refreshLiveCandles, 1000);
 
 // Poll for code changes more often than data: an edit should show up quickly.

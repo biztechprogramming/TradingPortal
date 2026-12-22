@@ -7,14 +7,16 @@ page in your browser cannot.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
 import logging
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, AsyncIterator, Literal
+from typing import Any, AsyncIterator, Callable, Literal
 
+import anyio
 import anyio.to_thread
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -151,6 +153,22 @@ def _asset_version() -> str:
     return digest.hexdigest()[:16]
 
 
+#: Threads set aside for orders. The dashboard's reads use the server's shared
+#: pool, where slow ones could otherwise fill every slot ahead of an order.
+ORDER_THREADS = 8
+
+
+def _order_route(limiter: anyio.CapacityLimiter) -> Callable[[Callable], Callable]:
+    """Run a route on the threads set aside for orders."""
+    def wrap(fn: Callable) -> Callable:
+        @functools.wraps(fn)
+        async def run(*args: Any, **kwargs: Any) -> Any:
+            return await anyio.to_thread.run_sync(
+                functools.partial(fn, *args, **kwargs), limiter=limiter)
+        return run
+    return wrap
+
+
 def create_app(
     settings: Settings | None = None, service: TradingService | None = None
 ) -> FastAPI:
@@ -184,8 +202,11 @@ def create_app(
     app.state.settings = settings
     app.state.service = service
 
-    def require_token(request: Request) -> None:
-        """Accept Authorization: Bearer, X-API-Token, or ?token= (Shortcuts)."""
+    async def require_token(request: Request) -> None:
+        """Accept Authorization: Bearer, X-API-Token, or ?token= (Shortcuts).
+
+        Async so that it never waits for a worker thread behind the polling.
+        """
         supplied = ""
         auth = request.headers.get("Authorization", "")
         if auth.lower().startswith("bearer "):
@@ -202,6 +223,7 @@ def create_app(
             )
 
     Auth = Depends(require_token)
+    order_route = _order_route(anyio.CapacityLimiter(ORDER_THREADS))
 
     # --- dashboard --------------------------------------------------------
 
@@ -231,6 +253,7 @@ def create_app(
         return HTMLResponse(html, headers=NO_STORE)
 
     @app.get("/study.js", include_in_schema=False)
+    @app.get("/study-live.js", include_in_schema=False)
     @app.get("/study-heat.js", include_in_schema=False)
     def study_js(request: Request) -> Any:
         from fastapi.responses import Response
@@ -415,18 +438,22 @@ def create_app(
         return JSONResponse(status_code=http_status, content=body)
 
     @app.post("/api/command", dependencies=[Auth])
+    @order_route
     def post_command(payload: CommandRequest) -> JSONResponse:
         return _run(payload, source="api")
 
     @app.post("/api/long", dependencies=[Auth])
+    @order_route
     def post_long(payload: CommandRequest | None = None) -> JSONResponse:
         return _run(_alias(payload, "GO_LONG"), source="shortcut")
 
     @app.post("/api/short", dependencies=[Auth])
+    @order_route
     def post_short(payload: CommandRequest | None = None) -> JSONResponse:
         return _run(_alias(payload, "GO_SHORT"), source="shortcut")
 
     @app.post("/api/flat", dependencies=[Auth])
+    @order_route
     def post_flat(payload: CommandRequest | None = None) -> JSONResponse:
         return _run(_alias(payload, "GO_FLAT"), source="shortcut")
 
@@ -439,6 +466,19 @@ def create_app(
         # The Keltner study page reads all of the hourly history at once.
         max_bars: int = Query(6000, ge=100, le=200000),
     ) -> dict[str, Any]:
+        return service.candle_series(_chart_symbol(symbol), days=days or None,
+                                     refresh=refresh, bar_size=bar_size,
+                                     max_bars=max_bars)
+
+    @app.get("/api/candles/recent", dependencies=[Auth])
+    def get_recent_candles(
+        symbol: str = Query(..., description="Chart symbol, e.g. QQQ"),
+        days: int = Query(3, ge=1, le=400),
+    ) -> dict[str, Any]:
+        """The newest bars of every timeframe, for a page already loaded."""
+        return service.recent_candles(_chart_symbol(symbol), days)
+
+    def _chart_symbol(symbol: str) -> str:
         sym = symbol.upper().strip()
         # Charts cover the reference symbols too; trading does not. The order
         # routes still validate against settings.symbols alone.
@@ -448,8 +488,7 @@ def create_app(
                 detail=f"symbol {symbol!r} is not tracked; only "
                        f"{sorted(settings.chart_symbols)} are available",
             )
-        return service.candle_series(sym, days=days or None, refresh=refresh,
-                                     bar_size=bar_size, max_bars=max_bars)
+        return sym
 
     @app.get("/api/ladder", dependencies=[Auth])
     def get_ladder() -> dict[str, Any]:
@@ -460,6 +499,7 @@ def create_app(
         return service.quotes()
 
     @app.post("/api/ladder/order", dependencies=[Auth])
+    @order_route
     def post_ladder_order(payload: LadderOrderRequest) -> JSONResponse:
         try:
             result = service.place_ladder_order(
@@ -519,6 +559,7 @@ def create_app(
         return JSONResponse(status_code=http_status, content=body)
 
     @app.post("/api/cancel-orders", dependencies=[Auth])
+    @order_route
     def cancel_orders() -> JSONResponse:
         """Cancel every working QQQ/PSQ order in every tradable account."""
         try:
@@ -542,11 +583,13 @@ def create_app(
                 status_code=502, content={"status": "ERROR", "detail": str(exc)})
 
     @app.post("/api/order/cancel", dependencies=[Auth])
+    @order_route
     def cancel_order(payload: OrderActionRequest) -> JSONResponse:
         """Cancel one working order. Works while a command is running."""
         return _order_action(cancel_one_order, payload.broker, payload.order_id)
 
     @app.post("/api/order/price", dependencies=[Auth])
+    @order_route
     def change_price(payload: OrderActionRequest) -> JSONResponse:
         """Change one working order's limit. Works while a command is running."""
         if payload.limit_price is None:
@@ -556,6 +599,7 @@ def create_app(
                              payload.limit_price)
 
     @app.post("/api/orders/price", dependencies=[Auth])
+    @order_route
     def change_all_prices(payload: ChangeAllRequest) -> JSONResponse:
         """Re-price every working order, per symbol, in every tradable account."""
         try:

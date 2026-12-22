@@ -82,6 +82,8 @@ class Quote:
     #: the ladder treats it as "no anchor" rather than pricing off it.
     day_high: float = 0.0
     day_low: float = 0.0
+    #: The front month behind a continuous future's quote, e.g. NQH7.
+    contract: str = ""
 
     @property
     def has_day_range(self) -> bool:

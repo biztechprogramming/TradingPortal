@@ -689,6 +689,42 @@ class CandleService:
                           bar_size=DAILY)
         return errors
 
+    def refresh_plan(self, bar_size: str | None, days: int | None) -> tuple[str, int]:
+        """Which stored series a chart needs, and how far back to refresh it.
+
+        Only the recent window is kept fresh; anything older is the deep
+        backfill's job, so a long chart never triggers a huge fetch. Daily
+        bars are the exception: decades of them are one small request. The
+        minute series is only refreshed over the session window.
+        """
+        bar_size = bar_size or self.settings.candle_bar_size
+        days = days or self.settings.candle_days
+        stored = DERIVED.get(bar_size, (bar_size, 1))[0]
+        if stored == DAILY:
+            return stored, days
+        if stored == self.settings.session_bar_size:
+            return stored, self.settings.session_days
+        return stored, min(days, self.settings.candle_days)
+
+    #: Least history sent per stored series: enough to cover the forming month,
+    #: a long weekend of hours and one of minutes.
+    RECENT_DAYS = {DAILY: 70, "1h": 5}
+
+    def recent(self, symbol: str, days: int) -> dict[str, list[list[float]]]:
+        """Newest bars of every timeframe, each starting on a whole bar."""
+        now = time.time()
+        minute = self.settings.session_bar_size
+        out: dict[str, list[list[float]]] = {}
+        for size in ("1h", DAILY, *DERIVED):
+            stored, per = DERIVED.get(size, (size, 1))
+            start = now - max(days, self.RECENT_DAYS.get(stored, 3)) * 86400
+            if per != 1:
+                start = _bucket_start(start, per)
+            bars = self.store.bars(symbol, start, now,
+                                   minute if stored == "1min" else stored)
+            out[size] = [b.to_row() for b in (bars if per == 1 else aggregate(bars, per))]
+        return out
+
     def series(
         self,
         brokers: Sequence[Any],
@@ -701,20 +737,10 @@ class CandleService:
         """Bars for one chart. ``1d``/``1w``/``1mo`` cover all of ``days``."""
         bar_size = bar_size or self.settings.candle_bar_size
         days = days or self.settings.candle_days
-        stored, per = DERIVED.get(bar_size, (bar_size, 1))
+        per = DERIVED.get(bar_size, (bar_size, 1))[1]
+        stored, fresh_days = self.refresh_plan(bar_size, days)
         meta: dict[str, Any] = {}
         if refresh:
-            # Only the recent window is kept fresh here; anything older is
-            # the deep backfill's job, so a long chart never triggers a huge
-            # fetch on every refresh.
-            # Daily bars are the exception: decades of them are one small
-            # request, so the whole range is fetched here.
-            # The minute series is only ever refreshed over the session window;
-            # asking for 90 days of 1-minute bars here would be a huge fetch.
-            fresh_days = (days if stored == DAILY
-                          else self.settings.session_days
-                          if stored == self.settings.session_bar_size
-                          else min(days, self.settings.candle_days))
             meta = self.refresh(brokers, symbol, fresh_days, stored)
         now = time.time()
         bars = self.store.bars(symbol, now - days * 86400, now, stored)

@@ -1,7 +1,8 @@
 'use strict';
 // Keltner study page: every timeframe's Keltner zone on one time axis, a
 // snapshot of all timeframes at one moment, and (study-heat.js) what followed
-// each state. Read-only: it only calls GET /api/config and GET /api/candles.
+// each state. study-live.js keeps the current bars moving. Read-only: it only
+// calls GET routes.
 
 function readToken() {
   const url = new URL(window.location.href);
@@ -17,8 +18,9 @@ function readToken() {
 let TOKEN = readToken();
 const $ = (id) => document.getElementById(id);
 
+let reads = new AbortController();   // study-live.js aborts these when an order is sent
 async function api(path) {
-  const res = await fetch(path, { headers: { Authorization: `Bearer ${TOKEN}` } });
+  const res = await fetch(path, { headers: { Authorization: `Bearer ${TOKEN}` }, signal: reads.signal });
   if (res.status === 401) {
     $('token-box').style.display = 'block';
     throw new Error('the API token is missing or wrong: enter it above');
@@ -166,60 +168,24 @@ const study = window.study = {
   };
 
 // --- loading ---------------------------------------------------------------
-/** Every timeframe's rows. 1h, 1d and 5min refresh first, since 2h/4h/W/M and 15m/30m are built
- *  from the same stored series. The minute series is otherwise only kept fresh by the dashboard's
- *  quote poll, and only for the traded symbols; the server bounds its refresh to the session window. */
-async function fetchSeries(symbol, days) {
-  const ask = async (t, fresh) => {
+/** Every timeframe's stored history. Newer bars follow from study-live.js. */
+async function fetchSeries(symbol) {
+  return Object.fromEntries(await Promise.all(TFS.map(async (t) => {
     const body = await api(`/api/candles?symbol=${encodeURIComponent(symbol)}&bar_size=${t.size}`
-      + `&days=${days}&max_bars=200000&refresh=${fresh}`);
+      + '&days=25000&max_bars=200000&refresh=false');
     return [t.tf, body.bars || []];
-  };
-  const sized = TFS.filter((t) => t.size);
-  const source = (t) => t.size === '1h' || t.size === '1d' || t.size === '5min';
-  const first = await Promise.all(sized.filter(source).map((t) => ask(t, true)));
-  const rest = await Promise.all(sized.filter((t) => !source(t)).map((t) => ask(t, false)));
-  return Object.fromEntries([...first, ...rest]);
+  })));
 }
-
-const UPDATE_MS = 60000;   // pull the newest bars every minute so the page never goes stale
-let updating = false;
-/** Merge recent bars in; at the right edge the view follows the newest bar, otherwise it stays put. */
-async function update() {
-  if (updating || !study.raw || document.hidden) return;
-  updating = true;
-  const symbol = study.symbol;
-  try {
-    const fresh = await fetchSeries(symbol, 45);
-    if (symbol !== study.symbol) return;
-    for (const [tf, got] of Object.entries(fresh)) {
-      const rows = got.slice(1);   // the oldest row may be a partial week/month/4h
-      if (!rows.length) continue;
-      const old = study.raw[tf] || [];
-      study.raw[tf] = old.slice(0, lowerBound(old, rows[0][0], (r) => r[0])).concat(rows);
-    }
-    const atEnd = !base.length || +$('pan').value >= +$('pan').max;
-    const keep = atEnd ? Infinity : clockOf(i1);
-    buildSeries();
-    setChart(chartTf, keep);
-    renderSnapshot(pinned);
-    if (window.onStudyData) window.onStudyData();
-    $('updated').textContent = `· updated ${fmtET(now(), true)} ET`;
-  } catch (e) {
-    $('updated').textContent = `· update failed: ${e.message}`;
-  } finally {
-    updating = false;
-  }
-}
-setInterval(update, UPDATE_MS);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) update(); });
 
 async function load(symbol) {
   study.symbol = symbol;
+  study.raw = null;
   renderSymbols();
   $('status').textContent = `loading ${symbol} history…`;
   try {
-    study.raw = await fetchSeries(symbol, 25000);
+    const raw = await fetchSeries(symbol);
+    if (symbol !== study.symbol) return;   // another symbol was picked meanwhile
+    study.raw = raw;
     buildSeries();
     if (study.H.length < 50) throw new Error(`not enough hourly history for ${symbol}`);
     const m5 = study.series['5m'];
@@ -230,7 +196,9 @@ async function load(symbol) {
     renderSnapshot(null);
     if (window.onStudyData) window.onStudyData();
     renderSession();
+    if (window.onStudyLoaded) window.onStudyLoaded();
   } catch (e) {
+    if (e.name === 'AbortError') { setTimeout(() => { if (symbol === study.symbol) load(symbol); }, 2000); return; }
     $('status').textContent = `Could not load: ${e.message}`;
   }
 }
@@ -453,6 +421,7 @@ $('zones').addEventListener('mousemove', (e) => {
   renderSnapshot(t);
 });
 $('zones').addEventListener('mouseleave', () => {
+  if (window.onStudyLeave) window.onStudyLeave();
   $('tip').style.display = 'none';
   $('cur')?.setAttribute('opacity', 0);
   renderSnapshot(pinned);
@@ -483,9 +452,14 @@ function renderSnapshot(at) {
     if (!b || b.zone === undefined) {
       return `${head}<div class="snap-row nodata"><div class="snap-tf">${tf}</div><div class="gauge">${bands}</div><div></div><div></div><div></div><div>no ${tf} data at this time</div></div>`;
     }
+    // "Now" follows the bar still forming; its last finished reading stays beside it.
+    const f = latest ? study.containing(tf, t) : null, live = f && f.end > t && f.zone !== undefined;
+    const closed = `<span class="sw" style="background:${ZCOL[b.zone]}"></span>${ZNAME[b.zone]} · bar of ${fmtET(b.ts, !['D', 'W', 'M'].includes(tf))}`;
+    const zone = live ? `<span class="sw" style="background:${ZCOL[f.zone]}"></span>${ZNAME[f.zone]} · forming <span class="muted-note">(last closed: ${ZNAME[b.zone]})</span>` : closed;
+    if (live) b = f;
     return `${head}<div class="snap-row"><div class="snap-tf">${tf}</div><div class="gauge">${bands}<div class="dot" style="left:${pos(b.z)}%"></div></div>`
       + `<div>z ${b.z.toFixed(2)}</div><div style="font-size:18px">${b.dir === undefined ? '–' : ARROW[b.dir].replace(/ \w+</, '<')}</div>`
-      + `<div>${b.slope === undefined ? '' : SLOPE[b.slope]}</div><div><span class="sw" style="background:${ZCOL[b.zone]}"></span>${ZNAME[b.zone]} · bar of ${fmtET(b.ts, !['D', 'W', 'M'].includes(tf))}</div></div>`;
+      + `<div>${b.slope === undefined ? '' : SLOPE[b.slope]}</div><div>${zone}</div></div>`;
   }).join('');
 }
 

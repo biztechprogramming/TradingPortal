@@ -18,9 +18,8 @@ function readToken() {
 let TOKEN = readToken();
 const $ = (id) => document.getElementById(id);
 
-let reads = new AbortController();   // study-live.js aborts these when an order is sent
 async function api(path) {
-  const res = await fetch(path, { headers: { Authorization: `Bearer ${TOKEN}` }, signal: reads.signal });
+  const res = await fetch(path, { headers: { Authorization: `Bearer ${TOKEN}` }, signal: AbortSignal.timeout(60000) });
   if (res.status === 401) {
     $('token-box').style.display = 'block';
     throw new Error('the API token is missing or wrong: enter it above');
@@ -198,7 +197,6 @@ async function load(symbol) {
     renderSession();
     if (window.onStudyLoaded) window.onStudyLoaded();
   } catch (e) {
-    if (e.name === 'AbortError') { setTimeout(() => { if (symbol === study.symbol) load(symbol); }, 2000); return; }
     $('status').textContent = `Could not load: ${e.message}`;
   }
 }
@@ -471,6 +469,7 @@ async function start() {
     $('status').textContent = `Could not load: ${e.message}`;
     return;
   }
+  Live.start(TOKEN);
   load(symbols.includes('QQQ') ? 'QQQ' : symbols[0]);
 }
 start();

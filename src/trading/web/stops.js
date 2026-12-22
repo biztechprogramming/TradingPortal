@@ -156,39 +156,32 @@ function stopBarClosed(bar, size, seconds, now) {
   return Date.UTC(next.getUTCFullYear(), next.getUTCMonth(), 1) / 1000 <= now;
 }
 
-async function loadStopLine(row, tries = 0) {
+/** Follow the picked line: its bars arrive again whenever one is added. */
+function loadStopLine(row) {
+  row.stopFeed?.();
+  row.stopFeed = null;
   const tf = STOP_TFS.find(([l]) => l === row.tf);
   if (!tf) return;
-  const [label, size, days, seconds] = tf;
-  const band = row.band;
-  const stale = () => row.tf !== label || row.band !== band;
-  try {
-    const res = await api(`/api/candles?symbol=${encodeURIComponent(row.sym)}&refresh=true`
-      + `&bar_size=${size}&days=${days}`);
-    if (stale()) return;
-    const now = Date.now() / 1000;
-    const bars = (res.body?.bars || []).filter((b) => stopBarClosed(b, size, seconds, now));
-    const k = keltner(bars).at(-1);
-    if (k) {
-      const at = new Date(bars.at(-1)[0] * 1000).toLocaleString('en-US', {
-        timeZone: ET_ZONE, month: 'short', day: 'numeric',
-        ...(seconds && seconds < 86400 ? { hour: 'numeric', minute: '2-digit' } : {}) });
-      row.line = `${fmtPrice(k[band])} · last finished bar ${at}`;
-      if (!row.typed) row.price = k[band].toFixed(2);
-    } else {
-      row.line = 'not enough bars';
-      if (!row.typed) row.price = '';
-    }
-    window.renderStops();
-    if (res.body?.refreshing && tries < 3) setTimeout(() => {
-      if (!stale()) loadStopLine(row, tries + 1);
-    }, 2500);
-  } catch { /* the next minute retries */ }
+  const [, size, days, seconds] = tf;
+  row.stopFeed = Live.watch(
+    `candles?symbol=${encodeURIComponent(row.sym)}&bar_size=${size}&days=${days}`,
+    (body) => {
+      const now = Date.now() / 1000;
+      const bars = (body.bars || []).filter((b) => stopBarClosed(b, size, seconds, now));
+      const k = keltner(bars).at(-1);
+      if (k) {
+        const at = new Date(bars.at(-1)[0] * 1000).toLocaleString('en-US', {
+          timeZone: ET_ZONE, month: 'short', day: 'numeric',
+          ...(seconds && seconds < 86400 ? { hour: 'numeric', minute: '2-digit' } : {}) });
+        row.line = `${fmtPrice(k[row.band])} · last finished bar ${at}`;
+        if (!row.typed) row.price = k[row.band].toFixed(2);
+      } else {
+        row.line = 'not enough bars';
+        if (!row.typed) row.price = '';
+      }
+      window.renderStops();
+    });
 }
-setInterval(() => {
-  if (document.hidden || busy || !TOKEN) return;
-  for (const row of Object.values(stopRows)) if (row.tf) loadStopLine(row);
-}, 30000);
 
 // --- buttons --------------------------------------------------------------------
 

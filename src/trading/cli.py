@@ -576,7 +576,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     app = create_app(settings)
     uvicorn.run(app, host=settings.api_host, port=settings.api_port,
-                log_level=settings.log_level.lower())
+                log_level=settings.log_level.lower(),
+                # The default closes an idle connection after 5 seconds, just
+                # as a page or a port forward may be about to send on it.
+                timeout_keep_alive=75)
     return 0
 
 

@@ -11,6 +11,7 @@ import functools
 import hashlib
 import hmac
 import logging
+import re
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -18,7 +19,7 @@ from typing import Any, AsyncIterator, Callable, Literal
 
 import anyio
 import anyio.to_thread
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, status
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
@@ -37,6 +38,7 @@ from .logins import IbkrGatewayRestart, LoginError, SchwabLoginFlow, gateway_con
 from .models import Command
 from .order_actions import cancel_one_order, change_all_order_prices, change_order_price
 from .orchestrator import TradingService
+from .push import Hub, Source
 from .stops import cancel_stops, set_stops
 
 log = logging.getLogger("trading.api")
@@ -156,7 +158,7 @@ class LadderOrderRequest(BaseModel):
 #: lets the open dashboard notice that and reload itself.
 def _asset_version() -> str:
     digest = hashlib.sha256()
-    for name in sorted(("index.html", "app.js", "stops.js", "styles.css")):
+    for name in sorted(("index.html", "app.js", "live.js", "stops.js", "styles.css")):
         digest.update(name.encode())
         try:
             # Hashed by content, not mtime: a touch, a git checkout or an
@@ -168,18 +170,26 @@ def _asset_version() -> str:
     return digest.hexdigest()[:16]
 
 
+#: Bar sizes a chart can ask for.
+BAR_SIZES = "(5min|15min|30min|1h|2h|4h|1d|1w|1mo)"
+
 #: Threads set aside for orders. The dashboard's reads use the server's shared
 #: pool, where slow ones could otherwise fill every slot ahead of an order.
 ORDER_THREADS = 8
 
 
-def _order_route(limiter: anyio.CapacityLimiter) -> Callable[[Callable], Callable]:
-    """Run a route on the threads set aside for orders."""
+def _order_route(
+    limiter: anyio.CapacityLimiter, done: Callable[[], None] = lambda: None,
+) -> Callable[[Callable], Callable]:
+    """Run a route on the threads set aside for orders, then call ``done``."""
     def wrap(fn: Callable) -> Callable:
         @functools.wraps(fn)
         async def run(*args: Any, **kwargs: Any) -> Any:
-            return await anyio.to_thread.run_sync(
-                functools.partial(fn, *args, **kwargs), limiter=limiter)
+            try:
+                return await anyio.to_thread.run_sync(
+                    functools.partial(fn, *args, **kwargs), limiter=limiter)
+            finally:
+                done()
         return run
     return wrap
 
@@ -220,7 +230,7 @@ def create_app(
     async def require_token(request: Request) -> None:
         """Accept Authorization: Bearer, X-API-Token, or ?token= (Shortcuts).
 
-        Async so that it never waits for a worker thread behind the polling.
+        Async so that it never waits for a worker thread behind the dashboard's reads.
         """
         supplied = ""
         auth = request.headers.get("Authorization", "")
@@ -238,11 +248,13 @@ def create_app(
             )
 
     Auth = Depends(require_token)
-    order_route = _order_route(anyio.CapacityLimiter(ORDER_THREADS))
+    # Open pages are shown the result of an order as soon as it ends.
+    order_route = _order_route(
+        anyio.CapacityLimiter(ORDER_THREADS), done=lambda: hub.kick())
 
     # --- dashboard --------------------------------------------------------
 
-    # Never cached: the dashboard polls /api/version and reloads when these
+    # Never cached: the dashboard watches the version feed and reloads when these
     # change, which only works if the reload actually refetches them.
     NO_STORE = {"Cache-Control": "no-store, must-revalidate"}
 
@@ -268,6 +280,7 @@ def create_app(
         return HTMLResponse(html, headers=NO_STORE)
 
     @app.get("/study.js", include_in_schema=False)
+    @app.get("/live.js", include_in_schema=False)
     @app.get("/stops.js", include_in_schema=False)
     @app.get("/study-live.js", include_in_schema=False)
     @app.get("/study-heat.js", include_in_schema=False)
@@ -296,8 +309,7 @@ def create_app(
         """Fingerprint of the dashboard assets.
 
         Unauthenticated on purpose, like ``/api/health``: it exposes nothing
-        about the account, and the dashboard must be able to poll it even
-        while the token prompt is up.
+        about the account.
         """
         return {"assets": _asset_version(), "server_started_at": STARTED_AT}
 
@@ -478,7 +490,7 @@ def create_app(
         symbol: str = Query(..., description="Traded symbol, e.g. QQQ"),
         days: int = Query(0, ge=0, le=25000, description="0 uses CANDLE_DAYS"),
         refresh: bool = Query(True),
-        bar_size: str = Query("1h", pattern="^(5min|15min|30min|1h|2h|4h|1d|1w|1mo)$"),
+        bar_size: str = Query("1h", pattern=f"^{BAR_SIZES}$"),
         # The Keltner study page reads all of the hourly history at once.
         max_bars: int = Query(6000, ge=100, le=200000),
     ) -> dict[str, Any]:
@@ -763,6 +775,36 @@ def create_app(
     @app.post("/api/logins/ibkr/logout", dependencies=[Auth])
     def logout_ibkr_gateway() -> dict[str, Any]:
         return ibkr_restart.logout()
+
+    # --- pushed to open pages ---------------------------------------------
+
+    def candle_feed(symbol: str, bar_size: str, days: str) -> dict[str, Any]:
+        if not re.fullmatch(BAR_SIZES, bar_size):
+            raise ValueError(f"unknown bar size {bar_size!r}")
+        return service.candle_series(
+            _chart_symbol(symbol), days=min(25000, max(1, int(days))), bar_size=bar_size)
+
+    def recent_feed(symbol: str, days: str) -> dict[str, Any]:
+        return service.recent_candles(_chart_symbol(symbol), min(400, max(1, int(days))))
+
+    hub = Hub({
+        "version": Source(version, 3),
+        "quotes": Source(service.quotes, 1),
+        "status": Source(service.status, 10, kicked=True),
+        "ladder": Source(service.ladder, 10, kicked=True),
+        "holdings": Source(service.holdings, 10, kicked=True),
+        "audit": Source(lambda: {"events": service.audit.tail(limit=80)}, 10, kicked=True),
+        "performance": Source(lambda: service.performance(months=6, backfill=True), 30),
+        "logins": Source(get_logins, 5, kicked=True),
+        "candles": Source(candle_feed, 15),
+        "recent": Source(recent_feed, 15),
+    }, token)
+    app.state.hub = hub
+
+    @app.websocket("/ws")
+    async def live(socket: WebSocket) -> None:
+        """Everything the pages show. The first message must carry the token."""
+        await hub.serve(socket)
 
     return app
 

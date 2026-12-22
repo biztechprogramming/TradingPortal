@@ -1,31 +1,16 @@
 'use strict';
-// Keeps the Study page's current bars moving. Every second the live price is
-// applied to the forming bar of each timeframe; every 15 seconds the newest
-// stored bars replace what the price built. Only the end of each series is
-// recalculated, so a tick costs the same however long the history is.
+// Keeps the Study page's current bars moving. Each price the server pushes is
+// applied to the forming bar of each timeframe; the newest stored bars, pushed
+// when they change, replace what the price built. Only the end of each series
+// is recalculated, so a tick costs the same however long the history is.
 (() => {
-  const QUOTE_MS = 1000, BARS_MS = 15000;
   const TAIL = 2500;     // rows looked at per series: about two weeks of 5-minute bars
   const WARMUP = 30;     // bars needed before a Keltner reading is exact
   const SECONDS = { '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '2h': 7200, '4h': 14400 };
   const live = {};       // tf -> [ts, high, low] the live price has made on the forming bar
-  let quote = null, paused = false, stale = false, heatBars = 0;
+  let quote = null, stale = false, heatBars = 0;
 
-  const usable = () => study.raw && study.H.length && !document.hidden && !paused;
-
-  // An order anywhere on this computer comes first: drop open reads and wait.
-  let resume = null;
-  const orders = 'BroadcastChannel' in window ? new BroadcastChannel('orders') : null;
-  if (orders) {
-    orders.onmessage = (e) => {
-      paused = e.data === 'start';
-      clearTimeout(resume);
-      if (!paused) return;
-      reads.abort();
-      reads = new AbortController();
-      resume = setTimeout(() => { paused = false; }, 120000);   // that tab was closed
-    };
-  }
+  const usable = () => study.raw && study.H.length && !document.hidden;
 
   /** Start of the bar of `tf` holding time `at`; 2h and 4h bars start at 1am Eastern. */
   function barStart(tf, at) {
@@ -149,50 +134,39 @@
     timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit', second: '2-digit' });
   const note = (text) => { $('updated').textContent = `· ${text}`; };
 
-  let asking = false;
-  async function pollQuote() {
-    if (asking || !usable()) return;
-    asking = true;
-    try {
-      const body = await api('/api/quotes');
-      const q = { ...body.reference, ...body.symbols }[study.symbol]?.quote;
-      if (!q || !usable()) return;
-      const price = q.last > 0 ? q.last : (q.bid > 0 && q.ask > 0 ? (q.bid + q.ask) / 2 : 0);
-      if (!(price > 0)) return;
-      quote = { symbol: study.symbol, price, timestamp: q.timestamp };
-      const changed = {};
-      applyQuote(changed);
-      refreshPage(changed);
-      note(`${price.toFixed(2)} at ${clock.format(new Date(q.timestamp * 1000))} ET`);
-    } catch (e) {
-      if (e.name !== 'AbortError') note(`live price failed: ${e.message}`);
-    } finally {
-      asking = false;
-    }
+  function onQuotes(body) {
+    const q = { ...body.reference, ...body.symbols }[study.symbol]?.quote;
+    if (!q || !usable()) return;
+    const price = q.last > 0 ? q.last : (q.bid > 0 && q.ask > 0 ? (q.bid + q.ask) / 2 : 0);
+    if (!(price > 0)) return;
+    quote = { symbol: study.symbol, price, timestamp: q.timestamp };
+    const changed = {};
+    applyQuote(changed);
+    refreshPage(changed);
+    note(`${price.toFixed(2)} at ${clock.format(new Date(q.timestamp * 1000))} ET`);
   }
 
-  let loading = false, again = null;
-  async function pollBars() {
-    if (loading || !usable()) return;
-    loading = true;
-    clearTimeout(again);
-    const symbol = study.symbol;
-    try {
-      // Reach back past the newest minute bar on the page, e.g. after a night asleep.
-      const m5 = study.raw['5m'], newest = m5.length ? m5[m5.length - 1][0] : now();
-      const days = Math.min(400, Math.max(3, Math.ceil((now() - newest) / DAY) + 2));
-      const body = await api(`/api/candles/recent?symbol=${encodeURIComponent(symbol)}&days=${days}`);
-      if (symbol !== study.symbol || !study.raw) return;
-      const changed = {};
-      merge(body.series, changed);
-      applyQuote(changed);   // the live price is newer than any download
-      refreshPage(changed);
-      if (body.refreshing) again = setTimeout(pollBars, 2500);   // newer ones are on the way
-    } catch (e) {
-      if (e.name !== 'AbortError') note(`update failed: ${e.message}`);
-    } finally {
-      loading = false;
-    }
+  function onBars(body) {
+    if (body.symbol !== study.symbol || !usable()) return;
+    const changed = {};
+    // merge() edits the rows it is given, and this answer may be read again.
+    merge(structuredClone(body.series), changed);
+    applyQuote(changed);   // the live price is newer than any stored bar
+    refreshPage(changed);
+  }
+
+  let barsKey = '', stopBars = null;
+  /** Ask for bars back past the newest one on the page, e.g. after a night asleep. */
+  function followBars() {
+    if (!study.raw) return;
+    const m5 = study.raw['5m'], newest = m5.length ? m5[m5.length - 1][0] : now();
+    const days = Math.min(400, Math.max(3, Math.ceil((now() - newest) / DAY) + 2));
+    const key = `recent?symbol=${encodeURIComponent(study.symbol)}&days=${days}`;
+    if (key === barsKey) return;
+    const old = stopBars;
+    barsKey = key;
+    stopBars = Live.watch(key, onBars);
+    if (old) old();
   }
 
   window.studyLive = { applyQuote, merge, recalculate, setQuote: (q) => { quote = q; } };   // for tests
@@ -200,9 +174,17 @@
     for (const tf of Object.keys(live)) delete live[tf];
     quote = null; stale = false; heatBars = study.H.length;
     note('');
-    pollBars(); pollQuote();
+    followBars();
+    catchUp();
   };
-  setInterval(pollQuote, QUOTE_MS);
-  setInterval(pollBars, BARS_MS);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { pollBars(); pollQuote(); } });
+  /** Draw what arrived while the page was hidden or still loading. */
+  function catchUp() {
+    const bars = Live.last(barsKey), quotes = Live.last('quotes');
+    if (bars) onBars(bars);
+    if (quotes) onQuotes(quotes);
+  }
+  Live.watch('quotes', onQuotes);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) { followBars(); catchUp(); }
+  });
 })();

@@ -48,8 +48,8 @@ const esc = (s) =>
 // --- orders go first ----------------------------------------------------------
 // A browser opens six connections to a server and queues the rest, across all
 // tabs. Reads still waiting for an answer could therefore hold an order back,
-// so sending one drops them, here and in every other open tab. The polls
-// simply ask again on their next tick.
+// so sending one drops them, here and in every other open tab. (What
+// the page shows arrives over its own connection and never takes a slot.)
 const ORDER_PATHS = ['/api/command', '/api/ladder/order', '/api/cancel-orders',
   '/api/order/cancel', '/api/orders/price', '/api/stops', '/api/stops/cancel'];
 const openReads = new Set();
@@ -60,13 +60,17 @@ function dropReads() {
 }
 if (orderChannel) orderChannel.onmessage = (e) => { if (e.data === 'start') dropReads(); };
 
+const READ_TIMEOUT_MS = 20000;   // a reply that got lost must not wait forever
+
 async function api(path, options = {}) {
   if (!options.method) {
     const reading = new AbortController();
+    const timer = setTimeout(() => reading.abort(), READ_TIMEOUT_MS);
     openReads.add(reading);
     try {
       return await request(path, { ...options, signal: reading.signal });
     } finally {
+      clearTimeout(timer);
       openReads.delete(reading);
     }
   }
@@ -105,33 +109,24 @@ $('token-save').addEventListener('click', () => {
   TOKEN = value;
   sessionStorage.setItem('api_token', value);
   $('token-prompt').classList.add('hidden');
-  refresh();
-  refreshLogins();
+  startLive();
 });
 
 // --- live reload ------------------------------------------------------------
 // The server serves the dashboard assets with no-store and fingerprints them
-// at /api/version. When the fingerprint changes -- an edit to app.js, or a
+// in the version feed. When the fingerprint changes -- an edit to app.js, or a
 // server restart -- the open page reloads itself instead of silently running
 // stale code.
 
-async function checkVersion() {
-  try {
-    const res = await fetch('/api/version', { cache: 'no-store' });
-    if (!res.ok) return;
-    const body = await res.json();
-    const stamp = `${body.assets}:${body.server_started_at}`;
-    if (assetVersion === null) { assetVersion = stamp; return; }
-    if (stamp !== assetVersion) {
-      console.info('dashboard assets changed; reloading');
-      // The page fills in asynchronously, so the browser's own scroll
-      // restoration lands at the top. Carry the position across ourselves.
-      try { sessionStorage.setItem('reload-scroll', String(window.scrollY)); } catch { /* storage off */ }
-      window.location.reload();
-    }
-  } catch (err) {
-    // Server restarting mid-poll is normal; the next tick picks it up.
-  }
+function checkVersion(body) {
+  const stamp = `${body.assets}:${body.server_started_at}`;
+  if (assetVersion === null) { assetVersion = stamp; return; }
+  if (stamp === assetVersion) return;
+  console.info('dashboard assets changed; reloading');
+  // The page fills in asynchronously, so the browser's own scroll
+  // restoration lands at the top. Carry the position across ourselves.
+  try { sessionStorage.setItem('reload-scroll', String(window.scrollY)); } catch { /* storage off */ }
+  window.location.reload();
 }
 
 // --- alerts -----------------------------------------------------------------
@@ -185,7 +180,7 @@ function renderCombined(c) {
     chartSymbols = c.chart_symbols;
     // Charts load at startup before this list is known; fetch any new ones
     // now rather than at the next 60s refresh.
-    if (candleSymbols().join(',') !== before) refreshCandles(false);
+    if (candleSymbols().join(',') !== before) refreshCandles();
   }
   $('long-sub').textContent = longSymbol;
   $('short-sub').textContent = shortSymbol;
@@ -914,7 +909,7 @@ function renderRangePicker() {
       store('chart-range-days', rangeDays);
       renderRangePicker();
       renderCandles();
-      refreshCandles(false);   // loads older bars from the cache if needed
+      refreshCandles();   // loads older bars from the cache if needed
     });
   }
   for (const btn of document.querySelectorAll('.interval-btn')) {
@@ -922,7 +917,7 @@ function renderRangePicker() {
       barSize = e.currentTarget.dataset.barSize;
       store('chart-bar-size', barSize);
       renderRangePicker();
-      refreshCandles(false);
+      refreshCandles();
     });
   }
   document.querySelector('.keltner-btn')?.addEventListener('click', () => {
@@ -986,48 +981,50 @@ function candleSymbols() {
     : [longSymbol, shortSymbol];
 }
 
-let candleRetry = null;
-async function refreshCandles(refresh = true, tries = 0) {
-  if (!TOKEN) return;
-  clearTimeout(candleRetry);
-  try {
-    let waiting = false;
-    const results = await Promise.all(
-      candleSymbols().map((sym) =>
-        api(`/api/candles?symbol=${encodeURIComponent(sym)}&refresh=${refresh}`
-          + `&bar_size=${barSize}&days=${loadDays()}`)
-          .then((r) => [sym, r.body])
-          .catch(() => [sym, null])),
-    );
-    // A reply for an interval or range the user has since left is dropped.
-    for (const [sym, body] of results) {
-      if (body && body.bar_size === barSize) {
-        // The server answers at once from its stored bars and downloads newer
-        // ones behind it, so ask again shortly for those.
-        if (body.refreshing) waiting = true;
-        keepLiveBar(candleData[sym], body);
-        candleData[sym] = body;
-        applyLiveQuote(sym);   // the cached bars can trail the live quote
-      }
-    }
-    const first = Object.values(candleData)[0];
-    if (first) {
-      $('candle-days').textContent = first.history_oldest
-        ? `back to ${new Date(first.history_oldest * 1000).toLocaleDateString()}`
-          + (first.history_complete ? '' : ' (still downloading older history)')
-        : '';
-    }
-    renderCandles();
-    if (waiting && tries < 4) {
-      candleRetry = setTimeout(() => refreshCandles(false, tries + 1), 2500);
-    }
-  } catch (err) {
-    console.error(err);
+// One feed per chart: the server sends the bars again when newer ones are
+// stored. Called whenever the symbols, interval or range change.
+const candleFeeds = new Map();   // symbol -> {key, stop}
+function refreshCandles() {
+  const symbols = candleSymbols();
+  for (const [sym, feed] of candleFeeds) {
+    if (!symbols.includes(sym)) { feed.stop(); candleFeeds.delete(sym); }
+  }
+  for (const sym of symbols) {
+    const key = `candles?symbol=${encodeURIComponent(sym)}&bar_size=${barSize}&days=${loadDays()}`;
+    const old = candleFeeds.get(sym);
+    if (old?.key === key) continue;
+    candleFeeds.set(sym, { key, stop: Live.watch(key, (body) => onCandles(sym, body)) });
+    old?.stop();
   }
 }
 
+function onCandles(sym, body) {
+  if (body.bar_size !== barSize) return;
+  if (candleData[sym] !== body) keepLiveBar(candleData[sym], body);
+  candleData[sym] = body;
+  applyLiveQuote(sym);   // the stored bars can trail the live quote
+  $('candle-days').textContent = body.history_oldest
+    ? `back to ${new Date(body.history_oldest * 1000).toLocaleDateString()}`
+      + (body.history_complete ? '' : ' (still downloading older history)')
+    : '';
+  drawCandlesSoon();
+}
+
+// The charts' feeds arrive together, so they share one drawing. Nothing is
+// drawn on a hidden tab, or under the pointer, where it would blank the
+// crosshair; the next change draws it.
+let candlesDue = false;
+function drawCandlesSoon() {
+  if (candlesDue) return;
+  candlesDue = true;
+  requestAnimationFrame(() => {
+    candlesDue = false;
+    if (!document.querySelector('.candle-hit:hover')) renderCandles();
+  });
+}
+
 // --- live last candle ---------------------------------------------------------
-// Between the minute-by-minute bar downloads, the newest candle follows the
+// Between bar downloads, the newest candle follows the
 // live quote: its close moves, its high and low stretch. The next download
 // replaces it with the broker's own bar. Chart-only symbols use a live quote
 // where a broker has one, otherwise their newest minute bar.
@@ -1080,29 +1077,18 @@ function applyLiveQuote(sym) {
   return true;
 }
 
-let pollingLiveQuotes = false;
-async function refreshLiveCandles() {
-  if (!TOKEN || document.hidden || pollingLiveQuotes) return;
-  pollingLiveQuotes = true;
-  try {
-    const res = await api('/api/quotes');
-    if (res.status !== 200 || !res.body) return;
-    let changed = false;
-    for (const [sym, e] of Object.entries({ ...res.body.reference, ...res.body.symbols })) {
-      if (!e.quote) continue;
-      liveQuotes[sym] = e.quote;
-      if (applyLiveQuote(sym)) changed = true;
-    }
-    window.onStopQuotes?.();
-    // Re-drawing under the pointer would blank the crosshair tooltip; the
-    // data is already updated, so the next tick off the chart shows it.
-    if (changed && !document.querySelector('.candle-hit:hover')) renderCandles();
-  } catch { /* the next tick retries */ } finally {
-    pollingLiveQuotes = false;
+function onQuotes(body) {
+  let changed = false;
+  for (const [sym, e] of Object.entries({ ...body.reference, ...body.symbols })) {
+    if (!e.quote) continue;
+    liveQuotes[sym] = e.quote;
+    if (applyLiveQuote(sym)) changed = true;
   }
+  window.onStopQuotes?.();
+  if (changed) drawCandlesSoon();
 }
 
-/** After an auto-reload, return to where the page was once content exists. */
+// A reload keeps the scroll position.
 function restoreReloadScroll() {
   let y = null;
   try {
@@ -1622,9 +1608,9 @@ function attachCrosshair(host, ctx) {
 // Schwab tokens die every 7 days and the IBKR gateway session can drop, so
 // both logins live here rather than in a terminal. The Schwab consent page
 // opens in its own tab; the server catches the redirect on the callback
-// address and the panel follows along by polling /api/logins.
+// address and the panel follows along through the logins feed.
 
-let loginsBusy = false;   // a login is in flight: poll faster
+let loginsBusy = false;   // a login is in flight
 
 function loginPill(state) {
   return {
@@ -1703,7 +1689,7 @@ function renderLogins(data) {
   if (ibOut) ibOut.addEventListener('click', logoutIbkr);
 
   // The flow box is updated in place, never re-rendered, so a half-pasted
-  // URL survives the poll.
+  // URL survives each update.
   const showFlow = flow.state && flow.state !== 'idle';
   $('login-flow').classList.toggle('hidden', !showFlow);
   if (showFlow) {
@@ -1725,15 +1711,8 @@ function renderLogins(data) {
   }
 }
 
-async function refreshLogins() {
-  if (!TOKEN) return;
-  try {
-    const res = await api('/api/logins');
-    if (res.status === 200) renderLogins(res.body);
-  } catch (err) {
-    console.error(err);
-  }
-}
+/** A login changed something: have the server look again now. */
+function refreshLogins() { Live.kick(); }
 
 async function startSchwabLogin(login) {
   // Opened inside the click so the popup blocker allows it; pointed at
@@ -1829,116 +1808,67 @@ $('login-paste-btn').addEventListener('click', submitPastedUrl);
 
 // --- refresh ----------------------------------------------------------------
 
-// One refresh at a time. A request made while one is running is folded into
-// a single follow-up that starts the moment it ends, so a slow reply can never
-// land on top of a newer one and the screen always ends on the latest state.
-let refreshing = null;
-let refreshAgain = false;
-function refresh() {
-  if (refreshing) { refreshAgain = true; return refreshing; }
-  refreshing = (async () => {
-    try {
-      do {
-        refreshAgain = false;
-        await refreshOnce();
-      } while (refreshAgain);
-    } finally {
-      refreshing = null;
-    }
-  })();
-  return refreshing;
-}
+/** The accounts changed: have the server read them again now. */
+function refresh() { Live.kick(); }
 
-// A slow panel loads on its own, one request at a time, without making the
-// rest of the page wait for it.
-const sidePanelBusy = {};
-function sidePanel(name, path, render) {
-  if (sidePanelBusy[name]) return;
-  sidePanelBusy[name] = true;
-  api(path)
-    .then((res) => render(res.body))
-    .catch((err) => console.error(err))
-    .finally(() => { sidePanelBusy[name] = false; });
-}
+function onStatus(s) {
+  window.__lastStatus = s;
+  const scrollX = window.scrollX;
+  const scrollY = window.scrollY;
+  renderBanner(s);
+  renderCombined(s.combined || {});
+  renderSpreadControl(s.config || {});
+  renderCancelButton(s);
+  renderFundPanel(s);
+  renderBrokers(s);
+  window.renderStops?.();
+  toastCommandErrors(s);
+  const red = redAccounts(s);
+  applyTradingBlock();
 
-async function refreshOnce() {
-  if (!TOKEN) { showTokenPrompt(); return; }
-  try {
-    // Each panel draws as soon as its own data is in: a broker that is slow
-    // to quote must never hold the account cards back.
-    // Kept for the confirmation dialog, which needs to state whether a
-    // click will place a new order or re-price a working one.
-    // While a command runs only the accounts and events refresh, so the
-    // broker's request budget goes to watching the orders.
-    const light = busy;
-    if (!light) {
-      sidePanel('ladder', '/api/ladder', (body) => {
-        window.__lastLadder = body;
-        renderLadder(body);
-      });
-      sidePanel('holdings', '/api/holdings', renderHoldings);
-    }
-    const [status, audit, perf] = await Promise.all([
-      api('/api/status'),
-      api('/api/audit?limit=80'),
-      light ? Promise.resolve(null) : api('/api/performance'),
-    ]);
-    const s = status.body;
-    window.__lastStatus = s;
-    const scrollX = window.scrollX;
-    const scrollY = window.scrollY;
-    renderBanner(s);
-    renderCombined(s.combined || {});
-    renderSpreadControl(s.config || {});
-    renderCancelButton(s);
-    renderFundPanel(s);
-    renderBrokers(s);
-    window.renderStops?.();
-    toastCommandErrors(s);
-    renderEvents(audit.body.events || []);
-    if (perf) {
-      renderChart(perf.body);
-      renderReturns(perf.body);
-    }
-    const red = redAccounts(s);
-    applyTradingBlock();
-
-    const alerts = [];
-    if (runningCommand) alerts.push(runningAlert(s));
-    if (s.state?.mismatch) {
-      alerts.push({
-        level: 'error',
-        html: `<strong>Brokers disagree.</strong> ${esc(s.state.mismatch.summary)}
-               — trading is blocked until acknowledged.
-               <button id="ack-btn" class="small danger">Acknowledge</button>`,
-      });
-    }
-    if (!s.combined?.exposures_agree) {
-      alerts.push({
-        level: 'warn',
-        html: '<strong>Exposure differs between brokers.</strong> Check each account below.',
-      });
-    }
-    for (const [name, b] of red) {
-      alerts.push({
-        level: noAccountTradable ? 'error' : 'warn',
-        html: `<strong>${esc(name)}: not tradable.</strong> ${esc(b.health.message)}
-               — buy orders will skip this account.`,
-      });
-    }
-    for (const w of s.environment_warnings || []) {
-      alerts.push({ level: 'warn', html: esc(w) });
-    }
-    setAlerts(alerts);
-    // Re-rendered sections can briefly change height; put the page back
-    // exactly where the user had it.
-    if (window.scrollX !== scrollX || window.scrollY !== scrollY) {
-      window.scrollTo(scrollX, scrollY);
-    }
-    restoreReloadScroll();
-  } catch (err) {
-    console.error(err);
+  const alerts = [];
+  if (runningCommand) alerts.push(runningAlert(s));
+  if (s.state?.mismatch) {
+    alerts.push({
+      level: 'error',
+      html: `<strong>Brokers disagree.</strong> ${esc(s.state.mismatch.summary)}
+             — trading is blocked until acknowledged.
+             <button id="ack-btn" class="small danger">Acknowledge</button>`,
+    });
   }
+  if (!s.combined?.exposures_agree) {
+    alerts.push({
+      level: 'warn',
+      html: '<strong>Exposure differs between brokers.</strong> Check each account below.',
+    });
+  }
+  for (const [name, b] of red) {
+    alerts.push({
+      level: noAccountTradable ? 'error' : 'warn',
+      html: `<strong>${esc(name)}: not tradable.</strong> ${esc(b.health.message)}
+             — buy orders will skip this account.`,
+    });
+  }
+  for (const w of s.environment_warnings || []) {
+    alerts.push({ level: 'warn', html: esc(w) });
+  }
+  setAlerts(alerts);
+  // Re-rendered sections can briefly change height; put the page back
+  // exactly where the user had it.
+  if (window.scrollX !== scrollX || window.scrollY !== scrollY) {
+    window.scrollTo(scrollX, scrollY);
+  }
+  restoreReloadScroll();
+}
+
+function onLadder(body) {
+  // Keep the every-second quotes over the ladder's slower ones.
+  for (const [sym, e] of Object.entries(body.symbols || {})) {
+    const q = liveQuotes[sym];
+    if (q && (!e.quote || (q.timestamp || 0) > (e.quote.timestamp || 0))) e.quote = q;
+  }
+  window.__lastLadder = body;
+  if (!busy) renderLadder(body);
 }
 
 // --- commands ---------------------------------------------------------------
@@ -2351,58 +2281,26 @@ function pickPrices(title, intro, legs, { allowAuto = false, start = {}, offerCh
       }
       const at = quotesAt || window.__lastLadder?.generated_at;
       $('pick-age').textContent = at
-        ? `Quotes as of ${new Date(at * 1000).toLocaleTimeString()} · updating every second` : '';
+        ? `Quotes as of ${new Date(at * 1000).toLocaleTimeString()} · updating live` : '';
       update();
     };
-    // Quotes come from the light /api/quotes every second; the full ladder
-    // takes seconds to build, so it only refreshes the levels, every 10s.
     let live = true;
     let quotesAt = 0;
-    let pollingQuotes = false;
-    let pollingLadder = false;
-    const pollQuotes = async () => {
-      if (!live || pollingQuotes) return;
-      pollingQuotes = true;
-      try {
-        const res = await api('/api/quotes');
-        if (live && res.status === 200 && res.body) {
-          const ladder = window.__lastLadder || (window.__lastLadder = { symbols: {} });
-          ladder.symbols = ladder.symbols || {};
-          for (const [sym, e] of Object.entries(res.body.symbols || {})) {
-            if (!e.quote) continue;
-            ladder.symbols[sym] = { ...(ladder.symbols[sym] || {}), quote: e.quote };
-          }
-          quotesAt = res.body.generated_at;
-          redraw();
-        }
-      } catch { /* keep the last prices; the next tick retries */ }
-      pollingQuotes = false;
-    };
-    const pollLadder = async () => {
-      if (!live || pollingLadder) return;
-      pollingLadder = true;
-      try {
-        const res = await api('/api/ladder');
-        if (live && res.status === 200 && res.body) {
-          // Keep the newer per-second quotes over the ladder's slower ones.
-          const prev = window.__lastLadder?.symbols || {};
-          for (const [sym, e] of Object.entries(res.body.symbols || {})) {
-            const q = prev[sym]?.quote;
-            if (q && (!e.quote || (q.timestamp || 0) > (e.quote.timestamp || 0))) e.quote = q;
-          }
-          window.__lastLadder = res.body;
-          redraw();
-        }
-      } catch { /* keep the last levels */ }
-      pollingLadder = false;
-    };
-    const timer = setInterval(pollQuotes, 1000);
-    const ladderTimer = setInterval(pollLadder, 10000);
-    pollQuotes();
+    const stopQuotes = Live.watch('quotes', (body) => {
+      const ladder = window.__lastLadder || (window.__lastLadder = { symbols: {} });
+      ladder.symbols = ladder.symbols || {};
+      for (const [sym, e] of Object.entries(body.symbols || {})) {
+        if (!e.quote) continue;
+        ladder.symbols[sym] = { ...(ladder.symbols[sym] || {}), quote: e.quote };
+      }
+      quotesAt = body.generated_at;
+      if (live) redraw();
+    });
+    const stopLadder = Live.watch('ladder', () => { if (live) redraw(); });
     const close = (value) => {
       live = false;
-      clearInterval(timer);
-      clearInterval(ladderTimer);
+      stopQuotes();
+      stopLadder();
       $('modal').classList.add('hidden');
       box?.classList.remove('modal-wide');
       $('modal-confirm').textContent = confirmText;
@@ -2419,7 +2317,7 @@ function pickPrices(title, intro, legs, { allowAuto = false, start = {}, offerCh
       close(prices);
     };
 
-    // Delegated, because the chips and rungs are re-drawn on every poll.
+    // Delegated, because the chips and rungs are re-drawn on every update.
     $('modal-body').onclick = (e) => {
       if (e.target.closest('#pick-auto')) { close({}); return; }
       const pick = e.target.closest('.pick-chip, .pick-rung');
@@ -2704,24 +2602,16 @@ for (const btn of document.querySelectorAll('[data-fund-side]')) {
 }
 
 renderRangePicker();
-refresh();
-refreshLogins();
-// Every 2s while a login is in flight, otherwise every 10s.
-let loginTicks = 0;
-setInterval(() => {
-  loginTicks += 1;
-  if (loginsBusy || loginTicks % 5 === 0) refreshLogins();
-}, 2000);
-// Keeps going while a command runs: its orders are live at the broker then,
-// and the account cards are the only place they show.
-setInterval(refresh, 10000);
+// Everything below arrives by itself; see live.js.
+Live.watch('version', checkVersion);
+Live.watch('status', onStatus);
+Live.watch('ladder', onLadder);
+Live.watch('holdings', renderHoldings);
+Live.watch('audit', (body) => renderEvents(body.events || []));
+Live.watch('performance', (body) => { renderChart(body); renderReturns(body); });
+Live.watch('logins', renderLogins);
+Live.watch('quotes', onQuotes);
 refreshCandles();
-setInterval(() => { if (!busy && !document.hidden) refreshCandles(); }, 60000);
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && !busy) refreshCandles();
-});
-setInterval(refreshLiveCandles, 1000);
 
-// Poll for code changes more often than data: an edit should show up quickly.
-checkVersion();
-setInterval(checkVersion, 3000);
+function startLive() { Live.start(TOKEN, { badToken: showTokenPrompt }); }
+if (TOKEN) startLive(); else showTokenPrompt();

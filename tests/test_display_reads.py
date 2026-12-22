@@ -187,13 +187,13 @@ def test_status_holdings_and_ladder_share_one_account_read(service, monkeypatch)
 
 def test_a_chart_is_answered_while_its_download_hangs(service, monkeypatch):
     now = int(time.time()) // 3600 * 3600
-    service.candle_store.upsert([Bar("QQQ", now - 3600, 1, 2, 0.5, 1.5, 0)], bar_size="1h")
+    service.candle_store.upsert([Bar("NQ", now - 3600, 1, 2, 0.5, 1.5, 0)], bar_size="1h")
     release = threading.Event()
     monkeypatch.setattr(service.candles, "refresh",
                         lambda *a, **k: release.wait(10) and {} or {})
     try:
         t0 = time.monotonic()
-        body = service.candle_series("QQQ", refresh=True, bar_size="1h")
+        body = service.candle_series("NQ", refresh=True, bar_size="1h")
         assert time.monotonic() - t0 < 1.0
         assert len(body["bars"]) == 1 and body["refreshing"] is True
     finally:
@@ -220,8 +220,8 @@ def test_recent_candles_cover_every_timeframe_on_whole_bars(service, monkeypatch
     now = int(time.time())
     minute = now // 60 * 60
     service.candle_store.upsert(
-        [Bar("QQQ", minute - 60 * i, 1, 2, 0.5, 1.5, 1) for i in range(200)], bar_size="1min")
-    series = service.recent_candles("QQQ", 3)["series"]
+        [Bar("NQ", minute - 60 * i, 1, 2, 0.5, 1.5, 1) for i in range(200)], bar_size="1min")
+    series = service.recent_candles("NQ", 3)["series"]
     assert set(series) == {"5min", "15min", "30min", "1h", "2h", "4h", "1d", "1w", "1mo"}
     assert all(row[0] % 300 == 0 for row in series["5min"])
 

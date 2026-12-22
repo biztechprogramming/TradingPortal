@@ -851,6 +851,13 @@ const isRegularSession = (ts) => {
   return m >= REGULAR_OPEN_MIN && m < REGULAR_CLOSE_MIN;
 };
 
+/** 4am-8pm Eastern on a weekday: the hours a stock's bars are drawn from. */
+const isDaySession = (ts) => {
+  const m = etMinutes(ts);
+  const day = new Date(ts * 1000).toLocaleString('en-US', { timeZone: 'America/New_York', weekday: 'short' });
+  return m >= 4 * 60 && m < 20 * 60 && day !== 'Sat' && day !== 'Sun';
+};
+
 const RANGES = [
   { label: '1D', days: 1 },
   { label: '5D', days: 5 },
@@ -1056,6 +1063,8 @@ function applyLiveQuote(sym) {
   const lastBar = bars[bars.length - 1];
   const at = q.timestamp || Date.now() / 1000;
   if (at < lastBar[0]) return false;
+  // The server leaves a stock's overnight bars out, so do not draw one here.
+  if (!data.overnight && !isDaySession(at)) return false;
   // A day, week or month bar is only moved in place: where the next one
   // starts is the calendar's call, and the next download brings it.
   if (isDayBars() && (at >= lastBar[0] + period || !isRegularSession(at))) return false;

@@ -172,6 +172,7 @@ async function fetchSeries(symbol) {
   return Object.fromEntries(await Promise.all(TFS.map(async (t) => {
     const body = await api(`/api/candles?symbol=${encodeURIComponent(symbol)}&bar_size=${t.size}`
       + '&days=25000&max_bars=200000&refresh=false');
+    if (symbol === study.symbol) study.overnight = body.overnight;   // futures only
     return [t.tf, body.bars || []];
   })));
 }

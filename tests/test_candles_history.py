@@ -209,3 +209,30 @@ def test_roll_adjustment_tells_a_gap_from_a_ratio():
 def test_non_futures_have_no_version(tmp_path):
     svc = CandleService(make_settings(tmp_path), CandleStore(tmp_path / "c.db"))
     assert svc.check_roll([_Future(0, "NQZ6")], "QQQ") is None
+
+
+def test_a_stocks_overnight_bars_stay_stored_but_off_the_charts(tmp_path, monkeypatch):
+    """Thin overnight bars bent the hourly Keltner lines stops are set from."""
+    store = CandleStore(tmp_path / "c.db")
+    service = CandleService(make_settings(tmp_path), store)
+    now = _ts(2026, 12, 21, 12)
+    monkeypatch.setattr("trading.candles.time.time", lambda: now)
+    keep = [_ts(2026, 12, 18, h) for h in (4, 12, 19)] + [_ts(2026, 12, 21, 4)]
+    drop = [_ts(2026, 12, 18, 3), _ts(2026, 12, 18, 20), _ts(2026, 12, 19, 12),
+            _ts(2026, 12, 20, 21), _ts(2026, 12, 21, 3)]
+    for symbol in ("QQQ", "NQ"):
+        for size in ("1h", "1min"):
+            store.upsert([Bar(symbol, ts, 1, 2, 0.5, 1.5, 1) for ts in keep + drop],
+                         bar_size=size)
+
+    def shown(symbol, size="1h"):
+        return [r[0] for r in service.series([], symbol, days=9, refresh=False,
+                                             bar_size=size)["bars"]]
+
+    assert shown("QQQ") == [r[0] for r in service.recent("QQQ", 9)["1h"]] == keep
+    assert shown("QQQ", "5min") == keep
+    assert len(shown("QQQ", "4h")) == 4
+    assert shown("NQ") == sorted(keep + drop)
+    assert len(store.bars("QQQ", 0, now, "1h")) == len(keep + drop)
+    assert service.series([], "NQ", refresh=False)["overnight"] is True
+    assert service.series([], "QQQ", refresh=False)["overnight"] is False

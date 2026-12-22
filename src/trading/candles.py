@@ -35,6 +35,7 @@ from typing import Any, Iterable, Sequence
 from zoneinfo import ZoneInfo
 
 from .models import FUTURES_ROOTS, Bar
+from .session import EXTENDED_CLOSE, EXTENDED_OPEN
 from .rolls import rebase, roll_adjustment
 
 log = logging.getLogger("trading.candles")
@@ -164,6 +165,28 @@ def day_start(ts: float) -> int:
     """
     local = datetime.fromtimestamp(ts + 12 * HOUR if _utc_midnight(ts) else ts, ET)
     return int(datetime(local.year, local.month, local.day, tzinfo=ET).timestamp())
+
+
+def trades_overnight(symbol: str) -> bool:
+    """Futures trade around the clock; their overnight bars are full bars."""
+    return symbol.upper() in FUTURES_ROOTS
+
+
+def day_session(symbol: str, bars: Sequence[Bar]) -> list[Bar]:
+    """Intraday bars between 04:00 and 20:00 Eastern, Monday to Friday.
+
+    Brokers send a stock's overnight bars on some nights and not others, and
+    a handful of shares makes a whole bar, which bends the Keltner lines that
+    stops are set from. They stay stored; they are only left out here.
+    """
+    if trades_overnight(symbol):
+        return list(bars)
+    out = []
+    for bar in bars:
+        local = datetime.fromtimestamp(bar.ts, ET)
+        if local.weekday() < 5 and EXTENDED_OPEN <= local.time() < EXTENDED_CLOSE:
+            out.append(bar)
+    return out
 
 
 def _restamp_daily(bars: Sequence[Bar]) -> list[Bar]:
@@ -722,6 +745,8 @@ class CandleService:
                 start = _bucket_start(start, per)
             bars = self.store.bars(symbol, start, now,
                                    minute if stored == "1min" else stored)
+            if stored != DAILY:
+                bars = day_session(symbol, bars)
             out[size] = [b.to_row() for b in (bars if per == 1 else aggregate(bars, per))]
         return out
 
@@ -744,6 +769,8 @@ class CandleService:
             meta = self.refresh(brokers, symbol, fresh_days, stored)
         now = time.time()
         bars = self.store.bars(symbol, now - days * 86400, now, stored)
+        if stored != DAILY:
+            bars = day_session(symbol, bars)
         if per != 1:
             bars = aggregate(bars, per)
         if stored == DAILY:
@@ -756,6 +783,7 @@ class CandleService:
             "symbol": symbol.upper(),
             "bar_size": bar_size,
             "outside_rth": stored != DAILY and self.settings.candle_outside_rth,
+            "overnight": trades_overnight(symbol),
             "days": days,
             # [ts, o, h, l, c, v] per bar.
             "bars": [b.to_row() for b in bars],

@@ -92,12 +92,14 @@ class Strategy:
 
             # GO LONG / GO SHORT leave a buy of the symbol they would buy
             # working: it is already doing what was asked. To replace it,
-            # cancel orders first. Everything else in our symbols goes.
+            # cancel orders first. A sell stop protecting that symbol stays
+            # too. Everything else in our symbols goes, other stops included.
             target = self._target(command)
             cancelled = self.engine.cancel_conflicting_orders(
                 broker, set(self.settings.symbols), orders=snapshot.open_orders,
                 keep=(None if target is None else
-                      lambda o: self._is_working_buy(o, target)),
+                      lambda o: self._is_working_buy(o, target)
+                      or self._is_exit_stop(o, target)),
             )
             kept_buys = [] if target is None else [
                 o for o in snapshot.open_orders
@@ -369,6 +371,12 @@ class Strategy:
     @staticmethod
     def _is_working_buy(order, symbol: str) -> bool:
         return (order.side is Side.BUY and order.state.is_open
+                and not order.is_stop
+                and order.symbol.upper() == symbol.upper())
+
+    @staticmethod
+    def _is_exit_stop(order, symbol: str) -> bool:
+        return (order.side is Side.SELL and order.is_stop
                 and order.symbol.upper() == symbol.upper())
 
     def _go_directional(

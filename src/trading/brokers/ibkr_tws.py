@@ -73,6 +73,11 @@ def _ok(value: Any) -> bool:
         return False
 
 
+#: IBKR's order types, in the words the rest of the app uses.
+ORDER_TYPES = {"LMT": "LIMIT", "MKT": "MARKET", "STP": "STOP", "STP LMT": "STOP_LIMIT",
+               "TRAIL": "TRAILING_STOP", "TRAIL LIMIT": "TRAILING_STOP_LIMIT"}
+
+
 def _f(value: Any) -> float:
     return float(value) if _ok(value) else 0.0
 
@@ -486,6 +491,8 @@ class IBKRTwsBroker(Broker):
             side=Side.SELL if str(o.action).upper() == "SELL" else Side.BUY,
             quantity=total,
             limit_price=_f(o.lmtPrice),
+            stop_price=_f(o.auxPrice) if "STP" in o.orderType else 0.0,
+            order_type=ORDER_TYPES.get(o.orderType, o.orderType or "LIMIT"),
             state=state,
             filled_quantity=filled,
             average_fill_price=_f(st.avgFillPrice),
@@ -578,6 +585,39 @@ class IBKRTwsBroker(Broker):
             account=self._acct_id, orderRef=ref,
         )
         return self._place(contract, order)
+
+    def submit_stop_limit_order(
+        self, symbol: str, side: Side, quantity: int,
+        stop_price: float, limit_price: float,
+    ) -> Order:
+        from ib_async import StopLimitOrder
+
+        order = StopLimitOrder(
+            side.value, int(quantity), round(float(limit_price), 2),
+            round(float(stop_price), 2), tif="DAY", outsideRth=False,
+            account=self._acct_id,
+            orderRef=f"qs{int(time.time() * 1000) % 10_000_000_000}",
+        )
+        return self._place(self._contract(symbol), order)
+
+    def replace_stop_limit_order(
+        self, order: Order, quantity: int, stop_price: float, limit_price: float,
+    ) -> Order:
+        trade = self._find_trade(str(order.order_id))
+        if trade is None:
+            raise OrderRejected(f"IBKR stop {order.order_id} not found to move")
+        current = self._to_order(trade)
+        if current.state.is_terminal or current.remaining_quantity <= 0:
+            raise OrderRejected(f"IBKR stop {order.order_id} has nothing left to move")
+        if current.order_type != "STOP_LIMIT":
+            raise OrderRejected(
+                f"IBKR order {order.order_id} is a {current.order_type}, not a "
+                "stop-limit; cancel it and place a new stop")
+        # Same id, changed in place. IBKR's total includes what has filled.
+        trade.order.totalQuantity = int(current.filled_quantity) + int(quantity)
+        trade.order.lmtPrice = round(float(limit_price), 2)
+        trade.order.auxPrice = round(float(stop_price), 2)
+        return self._place(trade.contract, trade.order)
 
     def replace_order(self, order_id: str, limit_price: float) -> Order:
         trade = self._find_trade(str(order_id))

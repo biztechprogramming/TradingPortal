@@ -1108,6 +1108,8 @@ class TradingService:
 
         Mutual-fund accounts are left alone: Schwab's API cannot place fund
         orders, so their orders are entered and cancelled on schwab.com.
+        Stops are left alone too: they have their own cancel button, so
+        clearing a resting buy never strips a holding of its protection.
 
         Positions are untouched. Takes the execution lock so it cannot pull
         an order out from under a running command; that case reports LOCKED.
@@ -1129,7 +1131,8 @@ class TradingService:
             try:
                 if not broker.connected:
                     broker.connect()
-                orders = broker.get_open_orders_for(symbols)
+                orders = [o for o in broker.get_open_orders_for(symbols)
+                          if not o.is_stop]
             except Exception as exc:
                 entry["errors"].append(f"could not list orders: {exc}")
                 return entry

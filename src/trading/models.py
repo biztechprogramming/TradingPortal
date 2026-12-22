@@ -216,6 +216,13 @@ class Order:
     #: "SHARES", or for a mutual fund "DOLLARS" (``quantity`` is an amount)
     #: or "ALL_SHARES".
     quantity_type: str = "SHARES"
+    #: The trigger of a stop order; 0 for any other kind.
+    stop_price: float = 0.0
+
+    @property
+    def is_stop(self) -> bool:
+        """STOP, STOP_LIMIT, TRAILING_STOP and the like."""
+        return "STOP" in self.order_type
 
     @property
     def remaining_quantity(self) -> float:
@@ -226,6 +233,7 @@ class Order:
         d["side"] = self.side.value
         d["state"] = self.state.value
         d["remaining_quantity"] = self.remaining_quantity
+        d["is_stop"] = self.is_stop
         return d
 
 

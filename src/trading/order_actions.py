@@ -102,6 +102,9 @@ def change_order_price(
     price = round_to_tick(price, service.settings.tick_size)
 
     broker, order = _open_order(service, broker_name, order_id)
+    if order.is_stop:
+        raise OrderValidationError(
+            f"order {order_id} is a stop; move it from the Stops panel")
     quote, _ = service.display_quote(broker, order.symbol)
     if quote is not None:
         check_price_deviation(order.symbol, price, quote, service.settings)
@@ -132,7 +135,7 @@ def change_all_order_prices(
 
     ``limit_prices`` maps symbol -> new limit; every working order in that
     symbol moves to it. Symbols left out are not touched. Each account and
-    each order is handled independently, so one failure does not stop the
+    each order is handled independently (stops are left alone), so one failure does not stop the
     rest; failures are reported per order.
     """
     wanted = {str(s).upper(): p for s, p in (limit_prices or {}).items()}
@@ -157,7 +160,7 @@ def change_all_order_prices(
             continue
         for order in orders:
             sym = order.symbol.upper()
-            if sym not in wanted:
+            if sym not in wanted or order.is_stop:
                 continue
             try:
                 out = change_order_price(

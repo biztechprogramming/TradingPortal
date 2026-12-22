@@ -51,7 +51,7 @@ const esc = (s) =>
 // so sending one drops them, here and in every other open tab. The polls
 // simply ask again on their next tick.
 const ORDER_PATHS = ['/api/command', '/api/ladder/order', '/api/cancel-orders',
-  '/api/order/cancel', '/api/orders/price'];
+  '/api/order/cancel', '/api/orders/price', '/api/stops', '/api/stops/cancel'];
 const openReads = new Set();
 const orderChannel = 'BroadcastChannel' in window ? new BroadcastChannel('orders') : null;
 function dropReads() {
@@ -288,9 +288,9 @@ function renderBrokers(status) {
               <td><span class="pill pill-${o.side === 'BUY' ? 'LONG' : 'SHORT'}">${esc(o.side)}</span></td>
               <td>${esc(o.symbol)}</td>
               <td class="num">${q}</td>
-              <td class="num">${fund ? 'NAV' : fmtPrice(o.limit_price, tick)}</td>
+              <td class="num">${fund ? 'NAV' : (o.is_stop ? `stop ${fmtPrice(o.stop_price)} → ` : '') + fmtPrice(o.limit_price, tick)}</td>
               <td>${esc(o.state)}</td>
-              <td class="order-actions">${b.read_only || b.fund_only || fund ? '' : `${`
+              <td class="order-actions">${b.read_only || b.fund_only || fund ? '' : `${o.is_stop ? '' : `
                 <button class="small order-act" data-act="price" data-broker="${esc(name)}"
                   data-id="${esc(o.order_id)}" data-sym="${esc(o.symbol)}" data-side="${esc(o.side)}"
                   data-qty="${o.quantity - filled}" data-limit="${o.limit_price}">Change</button>`}
@@ -487,7 +487,7 @@ function renderLadder(ladder) {
   const workingBySymbol = {};
   for (const [name, acct] of Object.entries(accounts)) {
     for (const o of acct.open_orders || []) {
-      if (o.side !== 'BUY') continue;
+      if (o.side !== 'BUY' || o.is_stop) continue;
       (workingBySymbol[o.symbol] ||= []).push({ account: name, price: o.limit_price });
     }
   }
@@ -771,7 +771,7 @@ function ladderConfirmBody(symbol, price, tick, body) {
   const existing = [];
   for (const [name, acct] of Object.entries(working)) {
     for (const o of acct.open_orders || []) {
-      if (o.symbol === symbol && o.side === 'BUY') {
+      if (o.symbol === symbol && o.side === 'BUY' && !o.is_stop) {
         existing.push(`${esc(name)}: ${fmtNum(o.remaining_quantity ?? o.quantity)}
           @ ${fmtPrice(o.limit_price, tick)}`);
       }
@@ -1093,6 +1093,7 @@ async function refreshLiveCandles() {
       liveQuotes[sym] = e.quote;
       if (applyLiveQuote(sym)) changed = true;
     }
+    window.onStopQuotes?.();
     // Re-drawing under the pointer would blank the crosshair tooltip; the
     // data is already updated, so the next tick off the chart shows it.
     if (changed && !document.querySelector('.candle-hit:hover')) renderCandles();
@@ -1892,6 +1893,7 @@ async function refreshOnce() {
     renderCancelButton(s);
     renderFundPanel(s);
     renderBrokers(s);
+    window.renderStops?.();
     toastCommandErrors(s);
     renderEvents(audit.body.events || []);
     if (perf) {
@@ -2039,7 +2041,8 @@ function renderCancelButton(status) {
     .flatMap((b) => b.open_orders || [])
     .filter((o) => ['PENDING', 'WORKING', 'PARTIALLY_FILLED'].includes(o.state));
   // QQQ/PSQ only: mutual fund orders are entered and cancelled on schwab.com.
-  const orders = open.filter((o) => syms.has(o.symbol));
+  // Stops have their own panel and button, and these two leave them alone.
+  const orders = open.filter((o) => syms.has(o.symbol) && !o.is_stop);
   workingOrders = orders;
   workingOrderCount = orders.length;
   $('btn-cancel-orders').disabled = busy || workingOrderCount === 0;
@@ -2133,6 +2136,7 @@ function setBusy(state) {
       && !Number(btn.dataset.price));
   }
   applyTradingBlock();
+  window.renderStops?.();
 }
 
 function askConfirm(title, body) {

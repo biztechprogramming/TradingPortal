@@ -37,6 +37,7 @@ from .logins import IbkrGatewayRestart, LoginError, SchwabLoginFlow, gateway_con
 from .models import Command
 from .order_actions import cancel_one_order, change_all_order_prices, change_order_price
 from .orchestrator import TradingService
+from .stops import cancel_stops, set_stops
 
 log = logging.getLogger("trading.api")
 
@@ -124,6 +125,20 @@ class ChangeAllRequest(BaseModel):
         ..., description="Symbol -> new limit; every working order in it moves")
 
 
+class StopRequest(BaseModel):
+    symbol: str = Field(..., description="QQQ or PSQ")
+    side: str = Field(..., description="SELL closes a holding; BUY enters one")
+    stop_price: float = Field(..., gt=0, description="Price that triggers the order")
+    limit_price: float = Field(..., gt=0, description="Worst price it may fill at")
+    move_only: bool = Field(False, description="Move working stops; never add one")
+    confirm_token: str | None = Field(None, description="Needed to add a stop")
+
+
+class CancelStopRequest(BaseModel):
+    symbol: str = Field(..., description="QQQ or PSQ")
+    side: str = Field(..., description="SELL or BUY")
+
+
 class LadderOrderRequest(BaseModel):
     symbol: str = Field(..., description="Traded symbol, e.g. QQQ or PSQ")
     limit_price: float = Field(..., gt=0, description="Exact rung price to buy at")
@@ -141,7 +156,7 @@ class LadderOrderRequest(BaseModel):
 #: lets the open dashboard notice that and reload itself.
 def _asset_version() -> str:
     digest = hashlib.sha256()
-    for name in sorted(("index.html", "app.js", "styles.css")):
+    for name in sorted(("index.html", "app.js", "stops.js", "styles.css")):
         digest.update(name.encode())
         try:
             # Hashed by content, not mtime: a touch, a git checkout or an
@@ -253,6 +268,7 @@ def create_app(
         return HTMLResponse(html, headers=NO_STORE)
 
     @app.get("/study.js", include_in_schema=False)
+    @app.get("/stops.js", include_in_schema=False)
     @app.get("/study-live.js", include_in_schema=False)
     @app.get("/study-heat.js", include_in_schema=False)
     def study_js(request: Request) -> Any:
@@ -570,6 +586,36 @@ def create_app(
             )
         code = {"OK": 200, "PARTIAL": 207}.get(body["status"], 502)
         return JSONResponse(status_code=code, content=body)
+
+    def _stop_action(fn: Callable, *args: Any, **kwargs: Any) -> JSONResponse:
+        try:
+            body = fn(service, *args, source="dashboard", **kwargs)
+        except ConfirmationRequired as exc:
+            return JSONResponse(status_code=409, content={
+                "status": "CONFIRMATION_REQUIRED", "detail": str(exc),
+                "confirm_token": exc.token, "expires_at": exc.expires_at})
+        except ExecutionLocked as exc:
+            return JSONResponse(
+                status_code=423, content={"status": "LOCKED", "detail": str(exc)})
+        except TradingError as exc:
+            return JSONResponse(
+                status_code=400, content={"status": "ERROR", "detail": str(exc)})
+        code = {"OK": 200, "PARTIAL": 207, "NOTHING_TO_DO": 409}.get(body["status"], 502)
+        return JSONResponse(status_code=code, content=body)
+
+    @app.post("/api/stops", dependencies=[Auth])
+    @order_route
+    def post_stops(payload: StopRequest) -> JSONResponse:
+        """Place or move a stop-limit in every tradable account."""
+        return _stop_action(
+            set_stops, payload.symbol, payload.side, payload.stop_price,
+            payload.limit_price, move_only=payload.move_only,
+            confirm_token=payload.confirm_token)
+
+    @app.post("/api/stops/cancel", dependencies=[Auth])
+    @order_route
+    def post_cancel_stops(payload: CancelStopRequest) -> JSONResponse:
+        return _stop_action(cancel_stops, payload.symbol, payload.side)
 
     def _order_action(fn, *args) -> JSONResponse:
         try:

@@ -734,6 +734,37 @@ class SchwabBroker(Broker):
             broker=self.name,
         )
 
+    def submit_stop_limit_order(
+        self, symbol: str, side: Side, quantity: int,
+        stop_price: float, limit_price: float,
+    ) -> Order:
+        return self._send_stop(
+            "POST", f"/trader/v1/accounts/{self._account_hash}/orders",
+            symbol, side, quantity, stop_price, limit_price)
+
+    def replace_stop_limit_order(
+        self, order: Order, quantity: int, stop_price: float, limit_price: float,
+    ) -> Order:
+        return self._send_stop(
+            "PUT", f"/trader/v1/accounts/{self._account_hash}/orders/{order.order_id}",
+            order.symbol, order.side, quantity, stop_price, limit_price)
+
+    def _send_stop(
+        self, method: str, path: str, symbol: str, side: Side, quantity: int,
+        stop_price: float, limit_price: float,
+    ) -> Order:
+        resp = self._request(method, path, json_body=build_stop_limit_payload(
+            symbol, side, quantity, stop_price, limit_price))
+        order_id = _order_id_from_location(resp)
+        if not order_id:
+            raise OrderRejected(
+                "Schwab accepted the stop but returned no Location header; its "
+                "order id is unknown. Check the working orders before retrying.")
+        return Order(
+            order_id=order_id, symbol=symbol.upper(), side=side, quantity=quantity,
+            limit_price=limit_price, stop_price=stop_price, order_type="STOP_LIMIT",
+            state=OrderState.PENDING, broker=self.name)
+
     def cancel_order(self, order_id: str) -> None:
         self._request(
             "DELETE", f"/trader/v1/accounts/{self._account_hash}/orders/{order_id}"
@@ -968,6 +999,17 @@ def build_order_payload(
     }
 
 
+def build_stop_limit_payload(
+    symbol: str, side: Side, quantity: int, stop_price: float, limit_price: float,
+) -> dict[str, Any]:
+    """A day stop-limit. Schwab takes stops for the regular session only."""
+    return {
+        **build_order_payload(symbol, side, quantity, limit_price),
+        "orderType": "STOP_LIMIT",
+        "stopPrice": f"{stop_price:.2f}",
+    }
+
+
 def _order_id_from_location(resp: httpx.Response) -> str | None:
     location = resp.headers.get("Location") or resp.headers.get("location")
     if not location:
@@ -991,6 +1033,7 @@ def _parse_order(raw: dict[str, Any], broker: str) -> Order:
         side=side,
         quantity=float(raw.get("quantity", 0) or 0),
         limit_price=float(raw.get("price", 0) or 0),
+        stop_price=float(raw.get("stopPrice", 0) or 0),
         state=normalize_state(str(raw.get("status", "")), STATUS_MAP),
         filled_quantity=filled,
         average_fill_price=avg_price,

@@ -316,6 +316,21 @@ class SimulatedBroker(Broker):
             self.submitted_orders.append(new)
             return new
 
+    def submit_stop_limit_order(
+        self, symbol: str, side: Side, quantity: int,
+        stop_price: float, limit_price: float,
+    ) -> Order:
+        order = self.submit_limit_order(symbol, side, quantity, limit_price)
+        order.order_type, order.stop_price = "STOP_LIMIT", stop_price
+        return order
+
+    def replace_stop_limit_order(
+        self, order: Order, quantity: int, stop_price: float, limit_price: float,
+    ) -> Order:
+        new = self.replace_order(order.order_id, limit_price)
+        new.order_type, new.stop_price, new.quantity = "STOP_LIMIT", stop_price, quantity
+        return new
+
     def get_order_status(self, order_id: str) -> Order:
         self._tick()
         with self._lock:
@@ -339,6 +354,13 @@ class SimulatedBroker(Broker):
         quote = self._quotes.get(order.symbol)
         if quote is None:
             return
+
+        if order.is_stop:
+            reached = (quote.last <= order.stop_price if order.side is Side.SELL
+                       else quote.last >= order.stop_price)
+            if not reached:
+                return
+            order.order_type = "LIMIT"   # triggered: an ordinary limit from here
 
         # Marketability: a buy fills only if it is priced at or above the
         # offer; a sell only if at or below the bid.
@@ -520,6 +542,14 @@ class ShadowBroker(Broker):
         order = self._sim.submit_limit_order(symbol, side, quantity, limit_price)
         order.simulated = True
         return order
+
+    def submit_stop_limit_order(self, symbol, side, quantity, stop_price, limit_price):
+        self._prime()
+        return self._sim.submit_stop_limit_order(
+            symbol, side, quantity, stop_price, limit_price)
+
+    def replace_stop_limit_order(self, order, quantity, stop_price, limit_price):
+        return self._sim.replace_stop_limit_order(order, quantity, stop_price, limit_price)
 
     def replace_order(self, order_id: str, limit_price: float) -> Order:
         return self._sim.replace_order(order_id, limit_price)

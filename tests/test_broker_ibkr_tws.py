@@ -296,6 +296,23 @@ def test_replace_modifies_the_same_order_id(broker, fake):
     assert len(fake.trades()) == 1 and fake.trades()[0].order.lmtPrice == 27.18
 
 
+def test_stop_limit_is_placed_and_moved_in_place(broker, fake):
+    stop = broker.submit_stop_limit_order("PSQ", Side.SELL, 100, 27.00, 26.90)
+    sent = fake.trades()[0].order
+    assert (sent.orderType, sent.auxPrice, sent.lmtPrice) == ("STP LMT", 27.00, 26.90)
+    assert (sent.tif, sent.outsideRth) == ("DAY", False)
+    (seen,) = broker.get_open_orders()
+    assert seen.is_stop and seen.order_type == "STOP_LIMIT" and seen.stop_price == 27.00
+    moved = broker.replace_stop_limit_order(stop, 120, 27.10, 27.00)
+    assert moved.order_id == stop.order_id and len(fake.trades()) == 1
+    assert (sent.totalQuantity, sent.auxPrice, sent.lmtPrice) == (120, 27.10, 27.00)
+
+
+def test_a_plain_limit_order_is_not_a_stop(broker, fake):
+    order = broker.submit_limit_order("PSQ", Side.SELL, 100, 27.20)
+    assert not order.is_stop and order.order_type == "LIMIT" and order.stop_price == 0
+
+
 def test_cancel_and_open_orders(broker, fake):
     broker.submit_limit_order("PSQ", Side.SELL, 100, 27.20)
     assert [o.order_id for o in broker.get_open_orders()] == ["100"]

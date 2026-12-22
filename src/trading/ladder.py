@@ -469,6 +469,10 @@ class LadderExecutor:
             position = broker.get_position(symbol)
             result.position_quantity = position.quantity if position else 0.0
 
+            if any(o.is_stop and o.side is Side.BUY
+                   for o in broker.get_open_orders_for(set(self.settings.symbols))):
+                raise OrderValidationError(
+                    "an entry stop is working and needs the same cash; cancel it first")
             working = self._open_buys(broker, symbol)
             if working:
                 self._modify(broker, symbol, price, working, balances, result)

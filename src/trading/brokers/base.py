@@ -12,6 +12,7 @@ from datetime import date
 from typing import Any
 
 from ..config import Settings
+from ..errors import OrderValidationError
 from ..models import (
     Account,
     Balances,
@@ -128,6 +129,23 @@ class Broker(abc.ABC):
         Implementations must return an :class:`Order` whose ``order_id`` is
         the one to poll from now on; some brokers issue a new id on replace.
         """
+
+    def submit_stop_limit_order(
+        self, symbol: str, side: Side, quantity: int,
+        stop_price: float, limit_price: float,
+    ) -> Order:
+        """A day stop-limit for the regular session."""
+        raise OrderValidationError(f"{self.name} does not support stop orders here")
+
+    def replace_stop_limit_order(
+        self, order: Order, quantity: int, stop_price: float, limit_price: float,
+    ) -> Order:
+        """Swap a working stop for one with these terms, in one step.
+
+        ``quantity`` is what should still be working afterwards. The old stop
+        stays in force if the broker refuses.
+        """
+        raise OrderValidationError(f"{self.name} does not support stop orders here")
 
     @abc.abstractmethod
     def get_order_status(self, order_id: str) -> Order:

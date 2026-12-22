@@ -120,6 +120,12 @@ class ReadOnlyBroker(Broker):
         self._refuse(f"{side.value} {quantity} {symbol}")
         raise AssertionError("unreachable")
 
+    def submit_stop_limit_order(self, symbol, side, quantity, stop_price, limit_price):
+        self._refuse(f"{side.value} stop {quantity} {symbol}")
+
+    def replace_stop_limit_order(self, order, quantity, stop_price, limit_price):
+        self._refuse(f"move of stop {order.order_id}")
+
     def replace_order(self, order_id: str, limit_price: float) -> Order:
         self._refuse(f"replace of order {order_id}")
         raise AssertionError("unreachable")

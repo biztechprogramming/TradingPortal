@@ -40,6 +40,19 @@
     <span id="cancel-orders-note" class="muted">no working orders</span>
   </section>
 
+  <section class="panel stops-panel">
+    <div class="panel-head">
+      <h2>Stops</h2>
+      <span class="muted">stop-limit · today only · 9:30–4:00</span>
+    </div>
+    <p class="chart-caption">
+      When the price reaches the stop, a limit order goes in at the limit
+      shown, in every account. Pick a Keltner line to fill in the stop; it
+      follows that line here, and the order moves only when you press Move.
+    </p>
+    <div id="stops" class="stops-grid"></div>
+  </section>
+
   <section id="fund-panel" class="fund-panel hidden">
     <div class="fund-head">
       <strong>Mutual-fund accounts</strong>
@@ -188,5 +201,6 @@
 </div>
 
 <script src="/app.js"></script>
+<script src="/stops.js"></script>
 </body>
 </html>

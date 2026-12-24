@@ -410,6 +410,31 @@ def test_schwab_logout_forgets_only_that_login(client):
                        json={"login": "nobody"}).status_code == 400
 
 
+def test_schwab_logouts_are_separate_and_leave_other_accounts_alone(client):
+    service = client.app.state.service
+    for name, login in (("schwab:p:1", "personal"), ("schwab:j:1", "joint")):
+        service.brokers[name] = make_broker(client.settings, "schwab", cash=1.0)
+        service.brokers[name].login = login
+        _save_token(client.settings, login)
+    kept = {n: b for n, b in service.brokers.items() if n != "schwab:p:1"}
+    service.connect_all = lambda: pytest.fail("a logout must not reconnect anything")
+
+    def logout(login):
+        return client.post("/api/logins/schwab/logout", headers=AUTH, json={"login": login})
+
+    assert logout("personal").status_code == 200
+    assert service.brokers == kept
+    assert logout("joint").status_code == 200
+    assert "schwab:j:1" not in service.brokers and "ibkr" in service.brokers
+    assert client.get("/api/status", headers=AUTH).status_code == 200
+
+
+def test_status_works_with_every_login_gone(client):
+    client.app.state.service.brokers = {}
+    for path in ("status", "holdings", "ladder", "quotes", "logins", "performance"):
+        assert client.get(f"/api/{path}", headers=AUTH).status_code == 200, path
+
+
 def test_schwab_logout_waits_for_a_running_command(client):
     path = _save_token(client.settings, "personal")
     with client.app.state.service.lock.acquire(owner="GO_LONG"):

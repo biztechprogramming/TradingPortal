@@ -773,15 +773,22 @@ def create_app(
     @app.post("/api/logins/schwab/logout", dependencies=[Auth])
     def logout_schwab(payload: SchwabLoginRequest) -> dict[str, Any]:
         """Forget one login's token. Orders already at Schwab are not touched."""
+        def log_out() -> list[str]:
+            schwab_login.logout(payload.login)
+            return [name for name, b in service.brokers.items()
+                    if b.broker_type == "schwab" and _broker_login(b) == payload.login]
+
         try:
-            service.rebuild_brokers(first=lambda: schwab_login.logout(payload.login))
+            service.drop_brokers(log_out)
         except LoginError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         except ExecutionLocked:
             raise HTTPException(
                 status_code=409,
-                detail="A command is running, so nothing was logged out. "
-                       "Try again when it finishes.")
+                detail="Not logged out: an order command is running, or the "
+                       "accounts are still reconnecting after a login. Try "
+                       "again in a minute.")
+        hub.kick()
         return {"logged_out": payload.login}
 
     @app.post("/api/logins/ibkr/restart", dependencies=[Auth])

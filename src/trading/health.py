@@ -191,6 +191,13 @@ class HealthMonitor:
             self.check_all(recheck)
         return {n: h for n in names if (h := self.get(n)) and not h.tradable}
 
+    def drop(self, names: set[str]) -> None:
+        """Drop the results of accounts that were taken off."""
+        with self._lock:
+            for name in names:
+                self._results.pop(name, None)
+                self._inflight.pop(name, None)
+
     def forget(self) -> None:
         """Drop results, e.g. after the set of accounts was rebuilt."""
         with self._lock:

@@ -167,20 +167,34 @@ class TradingService:
         self.start_history_backfill()
         return errors
 
-    def rebuild_brokers(
-        self, first: Callable[[], None] | None = None,
-    ) -> dict[str, str | None]:
+    def drop_brokers(self, names: Callable[[], list[str]]) -> None:
+        """Take accounts off, e.g. after a logout, without touching the others.
+
+        Nothing is reconnected, so this is immediate. Held under the execution
+        lock so an account never disappears underneath a running command;
+        ``names`` is called under it and does the logout itself.
+        """
+        with self.lock.acquire(owner="logout"):
+            going = set(names())
+            with self._connect_lock:
+                old = self.brokers
+                self.brokers = {n: b for n, b in old.items() if n not in going}
+            self.health.drop(going)
+            for name in going:
+                try:
+                    old[name].close()
+                except Exception:
+                    pass
+
+    def rebuild_brokers(self) -> dict[str, str | None]:
         """Re-discover accounts and reconnect, e.g. after a fresh login.
 
         A broker that was down at startup is represented by a single fallback
         instance, and a new Schwab authorization may cover new accounts, so a
         reconnect alone is not enough. Held under the execution lock so the
-        set of brokers never changes underneath a running command. ``first``
-        runs under that lock too, so a logout cannot cut a command off.
+        set of brokers never changes underneath a running command.
         """
         with self.lock.acquire(owner="rebuild_brokers"):
-            if first is not None:
-                first()
             if self._rebuildable:
                 fresh = build_brokers(self.settings)
                 with self._connect_lock:

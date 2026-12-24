@@ -779,11 +779,14 @@ def create_app(
 
     # --- pushed to open pages ---------------------------------------------
 
-    def candle_feed(symbol: str, bar_size: str, days: str) -> dict[str, Any]:
+    def candle_feed(symbol: str, bar_size: str, days: str,
+                    all_hours: str = "") -> dict[str, Any]:
         if not re.fullmatch(BAR_SIZES, bar_size):
             raise ValueError(f"unknown bar size {bar_size!r}")
         return service.candle_series(
-            _chart_symbol(symbol), days=min(25000, max(1, int(days))), bar_size=bar_size)
+            _chart_symbol(symbol), days=min(25000, max(1, int(days))), bar_size=bar_size,
+            # The chart draws up to 15000 bars; a few more let it say so.
+            max_bars=15100, all_hours=all_hours == "1")
 
     def recent_feed(symbol: str, days: str) -> dict[str, Any]:
         return service.recent_candles(_chart_symbol(symbol), min(400, max(1, int(days))))

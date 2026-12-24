@@ -232,6 +232,9 @@ def test_overnight_bars_reach_the_study_page_but_not_the_stop_lines(tmp_path, mo
     assert shown("QQQ") == keep
     # The Study page: its history and its live updates carry every stored bar.
     assert shown("QQQ", all_hours=True) == sorted(keep + drop)
+    chart = service.series([], "QQQ", days=9, refresh=False, all_hours=True)
+    assert [r[0] for r in chart["line_bars"]] == keep   # what the lines come from
+    assert "line_bars" not in service.series([], "NQ", refresh=False, all_hours=True)
     assert shown("QQQ", "5min", all_hours=True) == sorted(keep + drop)
     assert [r[0] for r in service.recent("QQQ", 9)["1h"]] == sorted(keep + drop)
     assert shown("QQQ", "5min") == keep

@@ -848,10 +848,11 @@ const REGULAR_OPEN_MIN = 9 * 60 + 30;
 const REGULAR_CLOSE_MIN = 16 * 60;
 const isRegularSession = (ts) => {
   const m = etMinutes(ts);
-  return m >= REGULAR_OPEN_MIN && m < REGULAR_CLOSE_MIN;
+  const day = new Date(ts * 1000).getUTCDay();   // same day in UTC at these hours
+  return m >= REGULAR_OPEN_MIN && m < REGULAR_CLOSE_MIN && day > 0 && day < 6;
 };
 
-/** 4am-8pm Eastern on a weekday: the hours a stock's bars are drawn from. */
+/** 4am-8pm Eastern on a weekday: the hours a stock's Keltner lines come from. */
 const isDaySession = (ts) => {
   const m = etMinutes(ts);
   const day = new Date(ts * 1000).toLocaleString('en-US', { timeZone: 'America/New_York', weekday: 'short' });
@@ -982,6 +983,19 @@ function keltner(bars) {
   return out;
 }
 
+/** The channel for each drawn bar. It is worked out from the same bars as the
+ *  stop lines, so the two agree, and holds still through a stock's night. */
+function chartBands(symbol, all, from) {
+  const lineBars = candleData[symbol]?.line_bars;
+  if (!lineBars) return keltner(all).slice(from);
+  const lines = keltner(lineBars);
+  let j = -1;
+  return all.slice(from).map((b) => {
+    while (j + 1 < lineBars.length && lineBars[j + 1][0] <= b[0]) j++;
+    return j < 0 ? null : lines[j];
+  });
+}
+
 function candleSymbols() {
   return chartSymbols && chartSymbols.length
     ? chartSymbols
@@ -997,7 +1011,7 @@ function refreshCandles() {
     if (!symbols.includes(sym)) { feed.stop(); candleFeeds.delete(sym); }
   }
   for (const sym of symbols) {
-    const key = `candles?symbol=${encodeURIComponent(sym)}&bar_size=${barSize}&days=${loadDays()}`;
+    const key = `candles?symbol=${encodeURIComponent(sym)}&bar_size=${barSize}&days=${loadDays()}&all_hours=1`;
     const old = candleFeeds.get(sym);
     if (old?.key === key) continue;
     candleFeeds.set(sym, { key, stop: Live.watch(key, (body) => onCandles(sym, body)) });
@@ -1041,11 +1055,17 @@ const liveQuotes = {};
 
 /** Stored bars can be a minute old: keep what the forming candle has since done. */
 function keepLiveBar(old, fresh) {
-  const was = old?.bar_size === fresh.bar_size ? old.bars?.[old.bars.length - 1] : null;
-  const now = fresh.bars?.[fresh.bars.length - 1];
-  if (!was || !now || (was[0] + BAR_SECONDS[fresh.bar_size]) * 1000 < Date.now()) return;
+  if (old?.bar_size !== fresh.bar_size) return;
+  keepLastBar(old.bars, fresh.bars, fresh.bar_size);
+  keepLastBar(old.line_bars, fresh.line_bars, fresh.bar_size);
+}
+
+function keepLastBar(old, fresh, size) {
+  const was = old?.[old.length - 1];
+  const now = fresh?.[fresh.length - 1];
+  if (!was || !now || (was[0] + BAR_SECONDS[size]) * 1000 < Date.now()) return;
   if (was[0] > now[0]) {
-    fresh.bars.push(was);
+    fresh.push(was);
   } else if (was[0] === now[0]) {
     now[2] = Math.max(now[2], was[2]);
     now[3] = Math.min(now[3], was[3]);
@@ -1055,16 +1075,20 @@ function keepLiveBar(old, fresh) {
 function applyLiveQuote(sym) {
   const q = liveQuotes[sym];
   const data = candleData[sym];
-  const bars = data?.bars;
-  if (!q || !bars?.length || data.bar_size !== barSize) return false;
+  if (!q || !data?.bars?.length || data.bar_size !== barSize) return false;
   const price = q.last > 0 ? q.last : (q.bid > 0 && q.ask > 0 ? (q.bid + q.ask) / 2 : 0);
   if (!(price > 0)) return false;
+  const at = q.timestamp || Date.now() / 1000;
+  // Every bar is drawn; the Keltner lines leave a stock's night hours out.
+  if (data.line_bars?.length && isDaySession(at)) moveLastBar(data.line_bars, price, at);
+  return moveLastBar(data.bars, price, at);
+}
+
+/** Put a live price on the newest bar, or open the next one. True if changed. */
+function moveLastBar(bars, price, at) {
   const period = BAR_SECONDS[barSize];
   const lastBar = bars[bars.length - 1];
-  const at = q.timestamp || Date.now() / 1000;
   if (at < lastBar[0]) return false;
-  // The server leaves a stock's overnight bars out, so do not draw one here.
-  if (!data.overnight && !isDaySession(at)) return false;
   // A day, week or month bar is only moved in place: where the next one
   // starts is the calendar's call, and the next download brings it.
   if (isDayBars() && (at >= lastBar[0] + period || !isRegularSession(at))) return false;
@@ -1186,7 +1210,7 @@ function candleChart(symbol, data) {
         : 'No bars in this range yet. Pick a longer range or a smaller interval.')
       + '</div>';
   }
-  const bands = showKeltner ? keltner(all).slice(from) : [];
+  const bands = showKeltner ? chartBands(symbol, all, from) : [];
 
   // A taller viewBox when expanded: the SVG stretches to its container, so
   // more height here buys real vertical resolution rather than a scale-up.
@@ -1334,7 +1358,7 @@ function attachCandleCrosshair(symbol) {
   const { all, from } = visibleBars(symbol);
   const bars = all.slice(from);
   if (!bars.length) return;
-  const bands = showKeltner ? keltner(all).slice(from) : [];
+  const bands = showKeltner ? chartBands(symbol, all, from) : [];
   const W = 1000, M = { left: 8, right: 58 };   // must match candleChart
   const plotW = W - M.left - M.right;
   const slot = plotW / bars.length;

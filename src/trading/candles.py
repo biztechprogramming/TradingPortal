@@ -809,7 +809,8 @@ class CandleService:
     ) -> dict[str, Any]:
         """Bars for one chart. ``1d``/``1w``/``1mo`` cover all of ``days``.
 
-        ``all_hours`` keeps a stock's overnight and weekend bars in.
+        ``all_hours`` keeps a stock's overnight and weekend bars in, and adds
+        ``line_bars``: the bars without them, which the stop lines come from.
         """
         bar_size = bar_size or self.settings.candle_bar_size
         days = days or self.settings.candle_days
@@ -820,8 +821,13 @@ class CandleService:
             meta = self.refresh(brokers, symbol, fresh_days, stored)
         now = time.time()
         bars = self.store.bars(symbol, now - days * 86400, now, stored)
-        if stored != DAILY and not all_hours:
-            bars = day_session(symbol, bars)
+        line_bars: list[Bar] | None = None
+        if stored != DAILY and not trades_overnight(symbol):
+            line_bars = day_session(symbol, bars)
+            if not all_hours:
+                bars, line_bars = line_bars, None
+        if line_bars is not None and per != 1:
+            line_bars = aggregate(line_bars, per)
         if per != 1:
             bars = aggregate(bars, per)
         if stored == DAILY:
@@ -838,6 +844,8 @@ class CandleService:
             "days": days,
             # [ts, o, h, l, c, v] per bar.
             "bars": [b.to_row() for b in bars],
+            **({} if line_bars is None else
+               {"line_bars": [b.to_row() for b in line_bars[-max_bars:]]}),
             "truncated": truncated,
             "history_oldest": oldest,
             # Daily history arrives whole with the request, not by backfill.

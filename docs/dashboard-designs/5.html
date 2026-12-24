@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Design 5: Light, with a bottom menu</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  .top { max-width:1180px; margin:0 auto; padding:18px 20px 0; display:flex; align-items:center; gap:14px; }
+  #view { max-width:1180px; margin:0 auto; padding:14px 20px 120px; } .state { font-size:34px; font-weight:700; line-height:1.2; margin:0; } .state-sub { margin:4px 0 18px; color:var(--muted); font-size:16px; }
+  .tiles { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; margin-top:16px; } .tile { height:236px; overflow:hidden; } .tile .less { flex:1; display:flex; flex-direction:column; gap:3px; min-height:0; } .tile .less .art { margin-top:auto; }
+  .tile strong { font-size:25px; } .tile .more { display:none; font-size:13px; } .tile .more .kv div { font-size:13px; padding:3px 0; } .tile .more .zone { padding:0; font-size:12px; line-height:1.55; } .tile .more .event { padding:3px 0; font-size:12px; grid-template-columns:60px 1fr; } .tile .more .event span:last-child { display:none; } .tile .more .mini-candles { width:62%; }
+  .tile.look { border-color:var(--blue); } .tile.look .less { display:none; } .tile.look .more { display:block; }
+  .dots { display:flex; gap:7px; } .dots .dot { width:20px; height:20px; margin:0; border-radius:5px; } .meter { height:8px; border-radius:4px; background:var(--line); } .meter i { display:block; height:100%; border-radius:4px; background:#c98514; }
+  .dock { position:fixed; z-index:20; bottom:14px; left:50%; transform:translateX(-50%); display:flex; background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:5px; box-shadow:0 8px 26px #17202b2e; }
+  .dock a { position:relative; display:grid; place-items:center; gap:2px; width:82px; padding:8px 0; border-radius:10px; font-size:12px; color:var(--muted); } .dock a:hover { background:var(--panel-2); color:var(--text); } .dock a[data-on] { background:#1c4f80; color:#fff; } .dock .badge { position:absolute; top:3px; right:18px; min-width:16px; height:16px; }
+  @media (max-width:900px) { .tiles { grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr)); } .dock { left:0; right:0; bottom:0; transform:none; border-radius:0; display:grid; grid-template-columns:repeat(5,1fr); } .dock a { width:auto; padding:6px 0; font-size:11px; } #view { padding:12px 12px 140px; } .state { font-size:27px; } }
+</style>
+</head>
+<body class="light">
+<div class="top" id="top"></div>
+<main id="view"></main>
+<nav class="dock" id="dock" aria-label="Main"></nav>
+<script src="data.js"></script>
+<script src="pages.js"></script>
+<script>
+document.getElementById("top").innerHTML = marketPill;
+document.getElementById("dock").innerHTML = menuLinks();
+const ART = {
+  charts: () => candles("QQQ", { w: 340, h: 92, n: 60, axis: false }),
+  accounts: () => `<div class="dots">${ACCOUNTS.map(() => "<i class=\"dot\"></i>").join("")}</div>`,
+  study: () => ZONES.slice(2, 5).map(([t, p, d]) => zoneRow(t, p, d)).join(""),
+  performance: () => kv(SERIES.slice(0, 2).map((s) => [`${s.name}, 3 months`, `<span class="${tone(ret(s, 63))}">${pct(ret(s, 63))}</span>`])),
+  logins: () => `<div class="meter" title="1.4 of 7 days left"><i style="width:20%"></i></div>`,
+  holdings: () => kv([["QQQ/PSQ accounts", money(total("etf"))], ["Mutual-fund accounts", money(total("funds"))]]),
+  trading: () => kv([["QQQ bid / ask", "599.99 / 600.01"], ["PSQ bid / ask", "29.995 / 30.000"]]),
+  activity: () => EVENTS.slice(1, 3).map(([t, n]) => `<div class="muted">${t} · ${n}</div>`).join(""),
+  settings: () => kv([["QQQ spread now", "2¢"], ["PSQ spread now", "0.5¢"]]),
+};
+const tile = (id) => `<a class="card tile" href="#${id}" data-peek="${id}"><span class="card-name">${section(id).icon}${section(id).name}</span>
+  <span class="less"><strong class="${FACTS[id].cls || ""}">${FACTS[id].big}</strong><span class="muted">${FACTS[id].sub}</span><span class="art">${ART[id]()}</span></span>
+  <span class="more">${PEEKS[id]()}</span></a>`;
+const clear = () => { for (const t of document.querySelectorAll(".tile.look")) t.classList.remove("look"); };
+startDesign({
+  number: 5,
+  // The tile swaps its own contents, so nothing pops up over the page.
+  mode: (id, el) => { clear(); el.classList.add("look"); },
+  home: () => `<p class="state">You are long QQQ in 4 accounts.</p><p class="state-sub">${money(total())} across 8 accounts. Exit stop at $591.20.</p>${goButtons()}
+    <div class="tiles">${Object.keys(FACTS).map(tile).join("")}</div>`,
+});
+document.addEventListener("pointerover", (e) => { if (e.pointerType === "mouse" && !e.target.closest(".tile")) clear(); });
+</script>
+</body>
+</html>

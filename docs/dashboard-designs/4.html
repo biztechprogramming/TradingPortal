@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Design 4: List with detail beside it</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  .top { display:flex; align-items:center; gap:14px; padding:10px 18px; border-bottom:1px solid var(--line); background:var(--panel); } .top b { font-size:17px; }
+  .split { display:grid; grid-template-columns:370px 1fr; } .list { border-right:1px solid var(--line); position:sticky; top:32px; align-self:start; height:calc(100vh - 32px); overflow-y:auto; }
+  .list > a { display:grid; grid-template-columns:24px 1fr auto; gap:2px 10px; align-items:center; padding:11px 18px; border-bottom:1px solid var(--line); border-left:4px solid transparent; }
+  .list strong { font-size:15.5px; text-align:right; } .list .sub { grid-column:2 / 4; } .list > a:hover, .list > a.look { background:var(--panel-2); } .list > a[data-on] { background:#1d3349; border-left-color:var(--blue); }
+  .list .ico { color:var(--muted); } #view { padding:20px 24px 50px; min-width:0; max-width:1100px; } .inline { padding:14px 18px; background:var(--panel-2); border-bottom:1px solid var(--line); }
+  .look-panel h2 { font-size:20px; } .back { display:none; }
+  @media (max-width:860px) { .split { grid-template-columns:1fr; } .list { position:static; height:auto; border:0; } #view { padding:14px 12px 40px; } body:not([data-page=home]) .list { display:none; } .back { display:block; color:var(--blue); } body[data-page=home] .back { display:none; } }
+</style>
+</head>
+<body>
+<div class="top" id="top"></div>
+<div class="split"><nav class="list" id="list" aria-label="Main"></nav><main id="view"></main></div>
+<script src="data.js"></script>
+<script src="pages.js"></script>
+<script>
+document.getElementById("top").innerHTML = `<a class="back" href="#home">← Dashboard</a><b>QQQ / PSQ</b>${marketPill}`;
+const list = document.getElementById("list");
+list.innerHTML = `<a href="#home" data-nav="home">${section("home").icon}<span>Dashboard</span><strong>${money(total())}</strong></a>` + Object.keys(FACTS).map((id) =>
+  `<a href="#${id}" data-nav="${id}" data-peek="${id}">${section(id).icon}<span>${section(id).name}</span><strong class="${FACTS[id].cls || ""}">${FACTS[id].big}</strong><span class="muted sub">${FACTS[id].sub}</span></a>`).join("");
+const look = (id) => `<section class="panel look-panel">${id === "performance" ? `<h3>Performance</h3>${perfChart()}${returnsTable()}<a class="open" href="#performance">Open Performance →</a>` : peekHtml(id)}</section>`;
+startDesign({
+  number: 4,
+  // The right side shows whatever row the mouse is on. On other pages the open page stays put.
+  mode: (id, el) => {
+    if (document.body.dataset.page !== "home") return;
+    for (const a of list.children) a.classList.toggle("look", a === el);
+    list.querySelector(".inline")?.remove();
+    if (touching && innerWidth <= 860) el.insertAdjacentHTML("afterend", `<div class="inline">${peekHtml(id)}</div>`);
+    else document.getElementById("look").innerHTML = look(id);
+  },
+  onRoute: () => { list.querySelector(".inline")?.remove(); for (const a of list.children) a.classList.remove("look"); },
+  home: () => `${goButtons()}<div id="look" style="margin-top:16px">${look("performance")}</div>`,
+});
+</script>
+</body>
+</html>

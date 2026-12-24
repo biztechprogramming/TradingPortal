@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Design 2: Top menu with drop-down previews</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  .head { position:sticky; top:32px; z-index:20; background:var(--panel); border-bottom:1px solid var(--line); }
+  .head-in, #view { max-width:1240px; margin:0 auto; padding:0 20px; }
+  .line { display:flex; align-items:center; gap:14px; padding:10px 0; } .line .go { margin-left:auto; width:400px; } .line .go button { padding:7px 6px; display:block; } .line .go b { font-size:14px; } .line .go span { display:none; }
+  .tabs { display:flex; overflow-x:auto; gap:2px; } .tabs a { display:flex; gap:6px; align-items:center; padding:9px 11px; color:var(--muted); border-bottom:3px solid transparent; white-space:nowrap; font-size:14.5px; } .tabs .ico { display:none; }
+  .tabs a:hover { color:var(--text); background:var(--panel-2); } .tabs a[data-on] { color:var(--text); border-color:var(--blue); font-weight:600; }
+  #view { padding-top:22px; padding-bottom:50px; }
+  .hero { display:grid; grid-template-columns:300px 1fr; gap:14px; } .hero .panel { margin:0; } .hero .big { font-size:36px; font-weight:700; line-height:1.15; margin:2px 0 14px; }
+  .facts { background:var(--panel); border:1px solid var(--line); border-radius:10px; margin-top:14px; display:grid; grid-template-columns:repeat(4,1fr); overflow:hidden; }
+  .facts .card { border:0; border-radius:0; box-shadow:1px 1px 0 var(--line); } .facts .card:hover { background:var(--panel-2); } .facts strong { font-size:18px; }
+  @media (max-width:900px) { .hero { grid-template-columns:1fr; } .facts { grid-template-columns:1fr 1fr; } .line { flex-wrap:wrap; } .line .go { width:100%; } .head-in, #view { padding-left:12px; padding-right:12px; } }
+</style>
+</head>
+<body>
+<header class="head"><div class="head-in"><div class="line" id="line"></div><nav class="tabs" id="tabs" aria-label="Main"></nav></div></header>
+<main id="view"></main>
+<script src="data.js"></script>
+<script src="pages.js"></script>
+<script>
+document.getElementById("line").innerHTML = `<b>QQQ / PSQ</b>${marketPill}${goButtons()}`;
+document.getElementById("tabs").innerHTML = menuLinks();
+for (const a of document.querySelectorAll("#tabs a")) {
+  if (a.dataset.nav !== "home") { a.dataset.peek = a.dataset.nav; a.dataset.pop = "below"; }
+}
+startDesign({
+  number: 2, mode: "pop",
+  home: () => `<div class="hero"><section class="panel"><span class="muted">All accounts</span><div class="big">${money(total())}</div>${kv([
+    ["QQQ/PSQ accounts", money(total("etf"))], ["Mutual-fund accounts", money(total("funds"))], ["Position", pill("LONG", "ok")], ["Cash", money(sum(ACCOUNTS, "cash"))]])}</section>
+    ${panel("Growth of 100, one year", perfChart({ h: 210 }))}</div>
+    <div class="facts">${Object.keys(FACTS).filter((id) => id !== "performance").map((id) => card(id)).join("")}</div>`,
+});
+</script>
+</body>
+</html>

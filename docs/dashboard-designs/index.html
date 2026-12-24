@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboard designs</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  main { max-width:1240px; margin:0 auto; padding:28px 20px 60px; } .intro { max-width:70ch; margin:0 0 24px; color:var(--muted); }
+  .choice { display:grid; grid-template-columns:560px 1fr; gap:26px; padding:22px 0; border-top:1px solid var(--line); align-items:center; }
+  .frame { display:block; position:relative; width:560px; height:350px; overflow:hidden; border:1px solid var(--line); border-radius:10px; } .frame:hover { border-color:var(--blue); }
+  .frame iframe { width:1280px; height:800px; border:0; transform:scale(.4375); transform-origin:0 0; pointer-events:none; }
+  .choice h2 { font-size:21px; margin-bottom:10px; } .choice dl { margin:0; } .choice dt { font-weight:600; margin-top:8px; } .choice dd { margin:0; color:var(--muted); }
+  @media (max-width:960px) { .choice { grid-template-columns:1fr; } .frame { width:100%; height:auto; aspect-ratio:16/10; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Five dashboard designs</h1>
+  <p class="intro">Open one, move the mouse over things, and click through the menu. Every design has the same ten pages, including Study. All numbers are made up and the buttons do nothing. On a phone, the first tap shows the extra detail and the second opens the page.</p>
+  <div id="choices"></div>
+</main>
+<script>
+const CHOICES = [
+  ['Side menu', 'Always open down the left side.', 'GO buttons, then one card per section.', 'A detail box opens next to the card.', 'On the Dashboard and Trading pages.'],
+  ['Top menu with drop-down previews', 'Across the top. Pointing at a menu item previews that page, from any page.', 'Total value and the performance chart first, then the other sections.', 'A detail box opens from the menu or the card.', 'In the header on every page.'],
+  ['Trading screen with icon menu', 'Narrow icons on the left, leaving the most room for charts.', 'QQQ and PSQ charts beside the trade buttons and stops. Everything else is a strip along the bottom.', 'A detail box opens from an icon or the strip.', 'On the Dashboard and Trading pages.'],
+  ['List with detail beside it', 'The menu is the summary: each row shows its key number, and it stays visible on every page.', 'GO buttons and a large detail area.', 'The detail area changes to match the row. Nothing pops up.', 'On the Dashboard and Trading pages.'],
+  ['Light, with a bottom menu', 'Along the bottom, like a phone app.', 'Your position in one sentence, then large tiles.', 'The tile itself switches to the detail. Nothing pops up.', 'On the Dashboard and Trading pages.'],
+];
+document.getElementById('choices').innerHTML = CHOICES.map(([name, menu, home, hover, go], i) => `<section class="choice">
+  <a class="frame" href="${i + 1}.html" aria-label="Open design ${i + 1}"><iframe src="${i + 1}.html" tabindex="-1" title="Design ${i + 1} preview"></iframe></a>
+  <div><h2>${i + 1}. ${name}</h2><dl><dt>Menu</dt><dd>${menu}</dd><dt>Main dashboard</dt><dd>${home}</dd><dt>Mouse-over</dt><dd>${hover}</dd><dt>GO buttons</dt><dd>${go}</dd></dl>
+  <a class="open" href="${i + 1}.html">Open design ${i + 1} →</a></div></section>`).join('');
+const fit = () => { for (const f of document.querySelectorAll('.frame')) f.firstChild.style.transform = `scale(${f.clientWidth / 1280})`; };
+fit(); addEventListener('resize', fit);
+</script>
+</body>
+</html>

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Design 1: Side menu</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  .shell { display:grid; grid-template-columns:216px 1fr; }
+  .side { position:sticky; top:32px; height:calc(100vh - 32px); background:var(--panel); border-right:1px solid var(--line); padding:16px 10px; display:flex; flex-direction:column; gap:2px; overflow-y:auto; }
+  .side .brand { font-weight:700; font-size:17px; padding:0 10px 14px; }
+  .side a { display:flex; align-items:center; gap:11px; padding:9px 10px; border-radius:7px; color:var(--muted); }
+  .side a span { flex:1; } .side a:hover { background:var(--panel-2); color:var(--text); }
+  .side a[data-on] { background:#24405c; color:#fff; font-weight:600; }
+  .content { padding:14px 24px 50px; min-width:0; max-width:1240px; }
+  .top { display:flex; align-items:center; gap:14px; margin-bottom:18px; } #menu-btn { display:none; } #mode { display:flex; gap:14px; align-items:center; }
+  .cards { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; margin-top:16px; }
+  @media (max-width:760px) { .shell { grid-template-columns:1fr; } #menu-btn { display:block; } .content { padding:12px; } .cards { grid-template-columns:1fr; }
+    .side { display:none; position:fixed; z-index:20; width:230px; } .side.open { display:flex; } }
+</style>
+</head>
+<body>
+<div class="shell">
+  <nav class="side" id="side" aria-label="Main"></nav>
+  <div class="content"><div class="top"><button id="menu-btn" data-ui>Menu</button><span id="mode"></span></div><main id="view"></main></div>
+</div>
+<script src="data.js"></script>
+<script src="pages.js"></script>
+<script>
+const side = document.getElementById("side");
+side.innerHTML = `<div class="brand">QQQ / PSQ</div>${menuLinks()}`;
+document.getElementById("mode").innerHTML = marketPill;
+document.getElementById("menu-btn").onclick = () => side.classList.toggle("open");
+startDesign({
+  number: 1, mode: "pop", onRoute: () => side.classList.remove("open"),
+  home: () => `${goButtons()}<div class="cards">${Object.keys(FACTS).map((id) => card(id)).join("")}</div>`,
+});
+</script>
+</body>
+</html>

@@ -24,12 +24,6 @@
     return m >= RTH_OPEN && m < RTH_CLOSE && day > 0 && day < 6;
   }
 
-  /** 4am-8pm Eastern on a weekday: the server leaves a stock's other bars out. */
-  function daySession(at) {
-    const m = etMinute(at), day = new Date((at + etOffset.get(Math.floor(at / DAY)) * 60) * 1000).getUTCDay();
-    return m >= 4 * 60 && m < 20 * 60 && day > 0 && day < 6;
-  }
-
   // `changed` maps a timeframe to the start of its earliest changed bar.
   const mark = (changed, tf, ts) => { changed[tf] = Math.min(changed[tf] ?? Infinity, ts); };
 
@@ -37,7 +31,6 @@
   function applyQuote(changed) {
     if (!quote || quote.symbol !== study.symbol) return;
     const at = Math.floor(quote.timestamp || 0), price = quote.price;
-    if (!study.overnight && !daySession(at)) return;
     for (const { tf } of TFS) {
       const rows = study.raw[tf], last = rows && rows[rows.length - 1];
       if (!last || at < last[0]) continue;

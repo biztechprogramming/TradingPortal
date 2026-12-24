@@ -575,6 +575,7 @@ class TradingService:
     def candle_series(
         self, symbol: str, days: int | None = None, refresh: bool = True,
         bar_size: str | None = None, max_bars: int = 6000,
+        all_hours: bool = False,
     ) -> dict[str, Any]:
         """Cached bars for one symbol, refreshing only the recent edge."""
         # Read-only accounts are perfectly good sources of market data, so
@@ -583,7 +584,8 @@ class TradingService:
         if refresh:
             self.refresher.request(symbol, stored, fresh_days)
         body = self.candles.series([], symbol, days=days, refresh=False,
-                                   bar_size=bar_size, max_bars=max_bars)
+                                   bar_size=bar_size, max_bars=max_bars,
+                                   all_hours=all_hours)
         body["refresh"] = self.refresher.meta(symbol, stored)
         #: True while newer bars are on their way: ask again shortly.
         body["refreshing"] = self.refresher.running(symbol, stored)

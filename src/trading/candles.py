@@ -734,7 +734,10 @@ class CandleService:
     RECENT_DAYS = {DAILY: 70, "1h": 5}
 
     def recent(self, symbol: str, days: int) -> dict[str, list[list[float]]]:
-        """Newest bars of every timeframe, each starting on a whole bar."""
+        """Newest bars of every timeframe, each starting on a whole bar.
+
+        For the Study page, which shows every stored bar, overnight included.
+        """
         now = time.time()
         minute = self.settings.session_bar_size
         out: dict[str, list[list[float]]] = {}
@@ -745,8 +748,6 @@ class CandleService:
                 start = _bucket_start(start, per)
             bars = self.store.bars(symbol, start, now,
                                    minute if stored == "1min" else stored)
-            if stored != DAILY:
-                bars = day_session(symbol, bars)
             out[size] = [b.to_row() for b in (bars if per == 1 else aggregate(bars, per))]
         return out
 
@@ -758,8 +759,12 @@ class CandleService:
         refresh: bool = True,
         bar_size: str | None = None,
         max_bars: int = 6000,
+        all_hours: bool = False,
     ) -> dict[str, Any]:
-        """Bars for one chart. ``1d``/``1w``/``1mo`` cover all of ``days``."""
+        """Bars for one chart. ``1d``/``1w``/``1mo`` cover all of ``days``.
+
+        ``all_hours`` keeps a stock's overnight and weekend bars in.
+        """
         bar_size = bar_size or self.settings.candle_bar_size
         days = days or self.settings.candle_days
         per = DERIVED.get(bar_size, (bar_size, 1))[1]
@@ -769,7 +774,7 @@ class CandleService:
             meta = self.refresh(brokers, symbol, fresh_days, stored)
         now = time.time()
         bars = self.store.bars(symbol, now - days * 86400, now, stored)
-        if stored != DAILY:
+        if stored != DAILY and not all_hours:
             bars = day_session(symbol, bars)
         if per != 1:
             bars = aggregate(bars, per)

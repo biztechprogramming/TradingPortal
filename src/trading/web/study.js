@@ -123,13 +123,20 @@ function lowerBound(a, v, key = (b) => b.ts) {
   return lo;
 }
 
-/** Regular hours: minute bars 9:30–4:00; hourly 9am–5pm, with 2h/4h rebuilt on the 1/5/9/13 ET clock. */
+/** Monday to Friday, Eastern. */
+function isWeekday(ts) {
+  etMinute(ts);   // fills etOffset for this day
+  const day = new Date((ts + etOffset.get(Math.floor(ts / DAY)) * 60) * 1000).getUTCDay();
+  return day > 0 && day < 6;
+}
+
+/** Regular hours, weekdays: minute bars 9:30–4:00; hourly 9am–5pm, with 2h/4h rebuilt on the 1/5/9/13 ET clock. */
 function rthRows(raw) {
   const out = { D: raw.D, W: raw.W, M: raw.M };
   for (const tf of ['5m', '15m', '30m']) {
-    out[tf] = raw[tf].filter((r) => { const m = etMinute(r[0]); return m >= RTH_OPEN && m < RTH_CLOSE; });
+    out[tf] = raw[tf].filter((r) => { const m = etMinute(r[0]); return m >= RTH_OPEN && m < RTH_CLOSE && isWeekday(r[0]); });
   }
-  out['1h'] = raw['1h'].filter((r) => { const m = etMinute(r[0]); return m >= HOURLY_OPEN && m < HOURLY_CLOSE; });
+  out['1h'] = raw['1h'].filter((r) => { const m = etMinute(r[0]); return m >= HOURLY_OPEN && m < HOURLY_CLOSE && isWeekday(r[0]); });
   for (const [tf, n] of [['2h', 2], ['4h', 4]]) {
     const rows = [];
     let key = null;
@@ -171,8 +178,7 @@ const study = window.study = {
 async function fetchSeries(symbol) {
   return Object.fromEntries(await Promise.all(TFS.map(async (t) => {
     const body = await api(`/api/candles?symbol=${encodeURIComponent(symbol)}&bar_size=${t.size}`
-      + '&days=25000&max_bars=200000&refresh=false');
-    if (symbol === study.symbol) study.overnight = body.overnight;   // futures only
+      + '&days=25000&max_bars=200000&all_hours=true&refresh=false');
     return [t.tf, body.bars || []];
   })));
 }

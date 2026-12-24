@@ -211,7 +211,7 @@ def test_non_futures_have_no_version(tmp_path):
     assert svc.check_roll([_Future(0, "NQZ6")], "QQQ") is None
 
 
-def test_a_stocks_overnight_bars_stay_stored_but_off_the_charts(tmp_path, monkeypatch):
+def test_overnight_bars_reach_the_study_page_but_not_the_stop_lines(tmp_path, monkeypatch):
     """Thin overnight bars bent the hourly Keltner lines stops are set from."""
     store = CandleStore(tmp_path / "c.db")
     service = CandleService(make_settings(tmp_path), store)
@@ -225,11 +225,15 @@ def test_a_stocks_overnight_bars_stay_stored_but_off_the_charts(tmp_path, monkey
             store.upsert([Bar(symbol, ts, 1, 2, 0.5, 1.5, 1) for ts in keep + drop],
                          bar_size=size)
 
-    def shown(symbol, size="1h"):
+    def shown(symbol, size="1h", **kw):
         return [r[0] for r in service.series([], symbol, days=9, refresh=False,
-                                             bar_size=size)["bars"]]
+                                             bar_size=size, **kw)["bars"]]
 
-    assert shown("QQQ") == [r[0] for r in service.recent("QQQ", 9)["1h"]] == keep
+    assert shown("QQQ") == keep
+    # The Study page: its history and its live updates carry every stored bar.
+    assert shown("QQQ", all_hours=True) == sorted(keep + drop)
+    assert shown("QQQ", "5min", all_hours=True) == sorted(keep + drop)
+    assert [r[0] for r in service.recent("QQQ", 9)["1h"]] == sorted(keep + drop)
     assert shown("QQQ", "5min") == keep
     assert len(shown("QQQ", "4h")) == 4
     assert shown("NQ") == sorted(keep + drop)

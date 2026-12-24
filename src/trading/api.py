@@ -493,10 +493,11 @@ def create_app(
         bar_size: str = Query("1h", pattern=f"^{BAR_SIZES}$"),
         # The Keltner study page reads all of the hourly history at once.
         max_bars: int = Query(6000, ge=100, le=200000),
+        all_hours: bool = Query(False, description="Include overnight and weekend bars"),
     ) -> dict[str, Any]:
         return service.candle_series(_chart_symbol(symbol), days=days or None,
                                      refresh=refresh, bar_size=bar_size,
-                                     max_bars=max_bars)
+                                     max_bars=max_bars, all_hours=all_hours)
 
     @app.get("/api/candles/recent", dependencies=[Auth])
     def get_recent_candles(

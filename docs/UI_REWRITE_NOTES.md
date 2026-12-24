@@ -4,8 +4,8 @@ Written 2026-12-24.
 
 ## Where things stand
 
-- The new dashboard is built on the branch `dashboard-pages` (pushed). It is **not live**.
-- The live dashboard (port 8797, branch `main`) still has the old one-page layout.
+- The new dashboard is **live** on port 8797: `dashboard-pages` was merged into `main` and the server restarted on 2026-12-24.
+- To go back to the old layout: `git revert -m 1 <the merge commit>`, then `./restart`.
 - Andrew is testing the new version on a phone, using the practice server. Changes will come from that.
 - Both Schwab logins and IBKR were logged out on purpose, so nothing could trade during development.
 - Not done yet: a test on an actual phone, and a check against the real accounts.
@@ -90,7 +90,6 @@ Alerts show at the top of every page except Study.
 1. Make the changes that come out of phone testing.
 2. Log back in to Schwab (and IBKR if wanted) on the live dashboard.
 3. Check the new version against the real accounts, including long account names and the tiles when IBKR is logged out.
-4. Get Andrew's OK, merge `dashboard-pages` into `main`, and restart.
-5. On the live page, open and cancel each GO box and check the menu.
+4. Once logged in, open and cancel the GO LONG and GO SHORT boxes on the live page. They are disabled while no account is connected. GO FLAT and the menu are checked.
 
 Worth a look: the "complete" message after an order seems to be cleared by the next account update. It was gone when checked 8 seconds after a practice GO FLAT.

@@ -352,6 +352,7 @@ def client(tmp_path, monkeypatch, exchanged):
     ("get", "/api/logins"),
     ("post", "/api/logins/schwab/start"),
     ("post", "/api/logins/schwab/paste"),
+    ("post", "/api/logins/schwab/logout"),
     ("post", "/api/logins/ibkr/restart"),
     ("post", "/api/logins/ibkr/logout"),
 ])
@@ -385,6 +386,55 @@ def test_schwab_login_errors_are_400s(client):
     assert res.status_code == 400 and "SCHWAB_LOGINS" in res.json()["detail"]
     res = client.post("/api/logins/schwab/paste", headers=AUTH, json={"url": "x"})
     assert res.status_code == 400
+
+
+def _save_token(settings, login):
+    path = settings.schwab_token_path_for(login)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"refresh_token": "r", "obtained_at": time.time()}))
+    return path
+
+
+def test_schwab_logout_forgets_only_that_login(client):
+    mine = _save_token(client.settings, "personal")
+    other = _save_token(client.settings, "joint")
+    res = client.post("/api/logins/schwab/logout", headers=AUTH, json={"login": "personal"})
+    assert res.status_code == 200
+    assert not mine.exists() and other.exists()
+    logins = client.get("/api/logins", headers=AUTH).json()["schwab"]["logins"]
+    assert [l["state"] for l in logins][0] == "missing"
+    # Logging out twice, or of a login that never existed.
+    assert client.post("/api/logins/schwab/logout", headers=AUTH,
+                       json={"login": "personal"}).status_code == 200
+    assert client.post("/api/logins/schwab/logout", headers=AUTH,
+                       json={"login": "nobody"}).status_code == 400
+
+
+def test_schwab_logout_waits_for_a_running_command(client):
+    path = _save_token(client.settings, "personal")
+    with client.app.state.service.lock.acquire(owner="GO_LONG"):
+        res = client.post("/api/logins/schwab/logout", headers=AUTH,
+                          json={"login": "personal"})
+    assert res.status_code == 409
+    assert path.exists()
+
+
+def test_a_refresh_in_flight_does_not_undo_a_logout(tmp_path, monkeypatch):
+    from trading.brokers.schwab import SchwabBroker
+    from trading.errors import BrokerAuthError
+
+    settings = _settings(tmp_path)
+    path = _save_token(settings, "personal")
+    broker = SchwabBroker(settings, login="personal")
+
+    def answer(*args, **kwargs):
+        path.unlink()   # logged out while Schwab was answering
+        return httpx.Response(200, json={"access_token": "a", "expires_in": 1800})
+
+    monkeypatch.setattr("trading.brokers.schwab.httpx.post", answer)
+    with pytest.raises(BrokerAuthError):
+        broker._access_token()
+    assert not path.exists()
 
 
 # --- live login status -------------------------------------------------------

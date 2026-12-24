@@ -267,6 +267,9 @@ class SchwabBroker(Broker):
                 f"Schwab token refresh rejected (HTTP {resp.status_code}). "
                 "Refresh tokens expire after 7 days; re-run `schwab-login`."
             )
+        if not self._tokens.path.exists():
+            # Logged out while Schwab was answering: saving would log back in.
+            raise BrokerAuthError("Logged out of Schwab; log in again.")
         payload = resp.json()
         new_data = {
             **self._tokens.data,   # keep "login" and other saved fields

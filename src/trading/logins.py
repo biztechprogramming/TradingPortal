@@ -293,6 +293,17 @@ class SchwabLoginFlow:
         self._finish(login, code, generation)
         return self.status()
 
+    def logout(self, login: str) -> None:
+        """Delete a login's saved token, and drop any login still in progress."""
+        if login not in self.settings.schwab_logins:
+            raise LoginError(f"Login {login!r} is not in SCHWAB_LOGINS.")
+        with self._lock:
+            self._generation += 1
+            self._close_catcher()
+            self._state = {"state": "idle"}
+        self.settings.schwab_token_path_for(login).unlink(missing_ok=True)
+        log.info("Schwab login %r logged out; its token was deleted", login)
+
     def _await_redirect(self, catcher, login: str, generation: int) -> None:
         result = catcher.wait(SCHWAB_REDIRECT_TIMEOUT)
         with self._lock:

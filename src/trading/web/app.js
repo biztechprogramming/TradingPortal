@@ -1691,6 +1691,7 @@ function renderLogins(data) {
         <span class="login-detail">${loginPill(l.state)} <span class="muted">${left}</span></span>
         <button class="small" data-schwab-login="${esc(l.login)}" ${flowActive ? 'disabled' : ''}>
           ${l.state === 'ok' ? 'Log in again' : 'Log in'}</button>
+        ${l.state === 'missing' ? '' : `<button class="small" data-schwab-logout="${esc(l.login)}">Log out</button>`}
       </div>`);
     }
   }
@@ -1728,6 +1729,9 @@ function renderLogins(data) {
 
   for (const btn of document.querySelectorAll('[data-schwab-login]')) {
     btn.addEventListener('click', (e) => startSchwabLogin(e.currentTarget.dataset.schwabLogin));
+  }
+  for (const btn of document.querySelectorAll('[data-schwab-logout]')) {
+    btn.addEventListener('click', (e) => logoutSchwab(e.currentTarget.dataset.schwabLogout));
   }
   const ib = document.getElementById('ibkr-restart');
   if (ib) ib.addEventListener('click', restartIbkr);
@@ -1776,6 +1780,23 @@ async function startSchwabLogin(login) {
   $('login-paste-input').value = '';
   if (tab) tab.location = res.body.auth_url;
   else window.open(res.body.auth_url, '_blank');
+  refreshLogins();
+}
+
+async function logoutSchwab(login) {
+  if (!await askConfirm(`Log out of Schwab · ${login}?`,
+    `<p>The dashboard forgets this login, and its accounts can't be seen or traded
+      here until you log in again.</p>
+     <p><strong>Orders and stops already at Schwab keep working there.</strong> Logging
+      out does not cancel them, and nothing is sold.</p>`)) return;
+  try {
+    const res = await api('/api/logins/schwab/logout', {
+      method: 'POST', body: JSON.stringify({ login }) });
+    if (res.status === 200) toast(`Logged out of Schwab · ${login}.`);
+    else toast(res.body.detail || 'Could not log out of Schwab.', { error: true, ms: 10000 });
+  } catch (err) {
+    toast(`Schwab log out: no answer (${err}).`, { error: true, ms: 10000 });
+  }
   refreshLogins();
 }
 

@@ -30,6 +30,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any, Iterable, Sequence
 from zoneinfo import ZoneInfo
@@ -477,6 +478,8 @@ class CandleService:
     def __init__(self, settings: Any, store: CandleStore) -> None:
         self.settings = settings
         self.store = store
+        self._filled: dict[tuple[str, str], float] = {}   # last good fill
+        self._fill_tried: dict[tuple[str, str], float] = {}
 
     def _fetch(
         self,
@@ -688,6 +691,49 @@ class CandleService:
             "newest": newest,
             "errors": errors,
         }
+
+    #: How often, and how far back the first time, hours are filled in.
+    FILL_SECONDS = 600.0
+    FIRST_FILL_DAYS = {"1h": 80, "1min": 10}
+
+    def fill_hours(self, brokers: Sequence[Any], symbol: str,
+                   bar_size: str) -> int:
+        """Add the hours the usual source leaves out, from one that has them.
+
+        Schwab usually sends a stock nothing from 8pm to 7am. Bars too old for
+        the regular refresh to touch are also replaced, so each settles on one
+        source. Newer ones are only added where no other broker has a bar, or
+        the two would keep overwriting each other.
+        """
+        symbol = symbol.upper()
+        first = self.FIRST_FILL_DAYS.get(bar_size)
+        if (first is None or symbol in FUTURES_ROOTS
+                or not self.settings.candle_outside_rth):
+            return 0
+        broker = next((b for b in brokers if b.connected
+                       and getattr(b, "full_day_bars", False)), None)
+        key, now = (symbol, bar_size), time.time()
+        if broker is None or now - self._fill_tried.get(key, 0) < self.FILL_SECONDS:
+            return 0
+        self._fill_tried[key] = now
+        last = self._filled.get(key)
+        days = first if last is None else min(first, 2 + (now - last) / 86400)
+        bars = broker.get_price_bars(symbol, now - days * 86400, now,
+                                     bar_size=bar_size, outside_rth=True)
+        if not bars:
+            return 0
+        if bar_size == "1h":
+            # IBKR stamps an index's first hour 9:30, Schwab 9:00: write over
+            # the stored bar instead of adding the same hour twice.
+            bars = [replace(b, ts=b.ts // 3600 * 3600) if b.ts % 3600
+                    and self.store.source_of(symbol, "1h", b.ts // 3600 * 3600)
+                    is not None else b for b in bars]
+        settled = (now - self.settings.candle_refresh_hours * HOUR) // HOUR * HOUR
+        keep = [b for b in bars if b.ts < settled
+                or self.store.source_of(symbol, bar_size, b.ts) in (None, broker.name)]
+        written = self.store.upsert(keep, source=broker.name, bar_size=bar_size)
+        self._filled[key] = now
+        return written
 
     def _today_from_intraday(self, brokers: Sequence[Any], symbol: str,
                              now: float) -> list[str]:

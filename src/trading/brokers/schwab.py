@@ -822,6 +822,11 @@ class SchwabBroker(Broker):
             return None   # a futures root is not a Schwab equity symbol
         frequency = native.get(bar_size, 30)
         daily = bar_size == "1d"
+        if bar_size == "1h":
+            # Whole hours only: a range starting or ending mid-hour would
+            # build that hour from one half and overwrite the good bar.
+            start = start // 3600 * 3600
+            end = end // 3600 * 3600 + 3599
         wire = _wire_symbol(symbol)
 
         resp = self._request(

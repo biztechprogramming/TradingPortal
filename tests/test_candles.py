@@ -238,3 +238,48 @@ def test_series_returns_compact_rows(tmp_path):
     assert out["outside_rth"] is True
     assert all(len(row) == 6 for row in out["bars"])
     store.close()
+
+
+# --- hours the usual source leaves out ---------------------------------------
+
+
+def test_missing_hours_are_filled_and_old_ones_corrected(tmp_path, monkeypatch):
+    now = 1_700_000_000 // HOUR * HOUR + 600
+    monkeypatch.setattr("trading.candles.time.time", lambda: now)
+    top = now - 600
+    store = CandleStore(tmp_path / "c.db")
+    service = CandleService(_settings(tmp_path), store)
+    old, recent, missing = top - 10 * HOUR, top - HOUR, top - 5 * HOUR
+    store.upsert(_bars("QQQ", old, 1, price=50) + _bars("QQQ", recent, 1, price=50),
+                 source="schwab")
+    full = FakeBroker(_bars("QQQ", top - 10 * HOUR, 11))
+    full.full_day_bars = True
+
+    assert service.fill_hours([FakeBroker(), full], "QQQ", "1h") == 10
+    opens = {b.ts: b.open for b in store.bars("QQQ", 0, now)}
+    assert opens[missing] == opens[old] == 100   # added, and corrected
+    assert opens[recent] == 50                   # the regular refresh owns this one
+    assert service.fill_hours([full], "QQQ", "1h") == 0   # not again so soon
+    assert len(full.requests) == 1
+
+
+def test_no_fill_without_a_connected_full_day_source(tmp_path):
+    service = CandleService(_settings(tmp_path), CandleStore(tmp_path / "c.db"))
+    full = FakeBroker(_bars("QQQ", time.time() - 5 * HOUR, 3))
+    full.full_day_bars, full.connected = True, False
+    assert service.fill_hours([full, FakeBroker()], "QQQ", "1h") == 0
+    assert full.requests == []
+
+
+def test_an_index_first_hour_is_not_stored_twice(tmp_path, monkeypatch):
+    """IBKR stamps it 9:30 and Schwab 9:00."""
+    now = 1_700_000_000 // HOUR * HOUR
+    monkeypatch.setattr("trading.candles.time.time", lambda: now)
+    store = CandleStore(tmp_path / "c.db")
+    service = CandleService(_settings(tmp_path), store)
+    hour = now - 10 * HOUR
+    store.upsert(_bars("NDX", hour, 1, price=50), source="schwab")
+    full = FakeBroker(_bars("NDX", hour + 1800, 1))
+    full.full_day_bars = True
+    service.fill_hours([full], "NDX", "1h")
+    assert [(b.ts, b.open) for b in store.bars("NDX", 0, now)] == [(hour, 100)]

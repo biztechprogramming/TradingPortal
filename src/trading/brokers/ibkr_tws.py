@@ -360,6 +360,9 @@ class IBKRTwsBroker(Broker):
             day_low=_f(getattr(t, "low", 0)),
         )
 
+    #: Its bars cover 4am-8pm and most of the night; Schwab's usually start at 7am.
+    full_day_bars = True
+
     def get_price_bars(
         self, symbol: str, start: float, end: float, *,
         bar_size: str = "1h", outside_rth: bool = True,

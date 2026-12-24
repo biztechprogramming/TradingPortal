@@ -129,3 +129,7 @@ class CandleRefresher:
         except Exception as exc:
             log.info("refreshing %s %s bars failed: %s", symbol, stored, exc)
             self._meta[key] = {"errors": [str(exc)]}
+        try:
+            self.candles.fill_hours(list(self._brokers()), symbol, stored)
+        except Exception as exc:
+            log.info("filling %s %s bars failed: %s", symbol, stored, exc)

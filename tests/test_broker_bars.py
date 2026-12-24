@@ -155,6 +155,11 @@ def test_schwab_aggregates_thirty_minute_bars_into_hours(monkeypatch):
     assert first.volume == 300       # summed
     assert bars[1].ts == hour + 3600
 
+    # Asked from and to the middle of an hour, it still builds whole hours.
+    for start, end in ((hour + 600, hour + 7200), (hour - 10, hour + 60)):
+        bars = broker.get_price_bars("QQQ", start, end)
+        assert (bars[0].ts, bars[0].open, bars[0].close) == (hour, 10, 14)
+
 
 def test_schwab_declines_non_hourly_bar_sizes(monkeypatch):
     from trading.brokers.schwab import SchwabBroker

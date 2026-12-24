@@ -235,13 +235,24 @@ def test_combine_sums_shared_dates():
     ]
 
 
-def test_combine_skips_dates_missing_from_an_account():
-    """Summing a partial date would show a fake overnight collapse."""
+def test_combine_carries_an_account_over_a_missing_day():
+    """No fake collapse, and the other account's deposit is not lost."""
+    combined = combine_series({
+        "a": [pt("2026-08-01", 100), pt("2026-08-02", 160, flow=50),
+              pt("2026-08-03", 160)],
+        "b": [pt("2026-08-01", 200), pt("2026-08-03", 200)],
+    })
+    assert [p.nav for p in combined] == [300, 360, 360]
+    assert time_weighted_return(combined) == pytest.approx(100 * 10 / 300)
+
+
+def test_an_account_that_joins_later_is_not_a_gain():
     combined = combine_series({
         "a": [pt("2026-08-01", 100), pt("2026-08-02", 110)],
-        "b": [pt("2026-08-02", 200)],
+        "b": [pt("2026-08-02", 200), pt("2026-08-03", 200)],
     })
-    assert [p.date for p in combined] == ["2026-08-02"]
+    assert [p.nav for p in combined] == [100, 310, 310]
+    assert time_weighted_return(combined) == pytest.approx(10.0)
 
 
 def test_combine_handles_one_and_zero_accounts():

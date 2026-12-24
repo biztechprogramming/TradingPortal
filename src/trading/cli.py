@@ -163,7 +163,10 @@ def cmd_performance(args: argparse.Namespace) -> int:
     print(f"\n{_mode_banner(settings)}")
     print(f"{DIM}Time-weighted returns; deposits and withdrawals excluded.{RESET}")
 
-    for account in data["accounts"]:
+    names = {"etf": "QQQ/PSQ ACCOUNTS", "funds": "MUTUAL-FUND ACCOUNTS"}
+    kind_of = {a: g["kind"] for g in data["by_kind"] for a in g["accounts"]}
+    order = list(names)
+    for account in sorted(data["accounts"], key=lambda a: order.index(kind_of[a["broker"]])):
         meta = labels.get(account["broker"], {})
         suffix = " [read-only]" if meta.get("read_only") else ""
         display = meta.get("display_id") or ""
@@ -175,12 +178,8 @@ def cmd_performance(args: argparse.Namespace) -> int:
         if account["error"]:
             print(_colour(f"  {account['error']}", YELLOW))
 
-    for group in data["by_broker"]:
-        if len(group["accounts"]) > 1:
-            render(
-                f"{group['broker_type'].upper()} (all accounts)",
-                group["windows"], group["current_nav"],
-            )
+    for group in data["by_kind"]:
+        render(names[group["kind"]], group["windows"], group["current_nav"])
 
     render("COMBINED", data["combined"]["windows"], data["combined"]["current_nav"])
 

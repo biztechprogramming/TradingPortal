@@ -19,22 +19,27 @@ README tells you to check it against your statements.
 from __future__ import annotations
 
 import logging
+import time
 from datetime import date, timedelta
 from typing import Any
 
 from .audit import AuditLog
 from .brokers.base import Broker
 from .config import Settings
+from .flows import FlowStore, daily_flows
 from .models import Transaction
 from .performance import (
     SOURCE_RECONSTRUCTED,
     NavLedger,
     NavPoint,
     months_ago,
-    today_utc,
+    today_eastern,
 )
 
 log = logging.getLogger("trading.backfill")
+
+#: How often to ask a broker for new deposits and withdrawals.
+FLOW_REFRESH_SECONDS = 1800.0
 
 
 class PriceLookup:
@@ -90,7 +95,7 @@ def reconstruct_nav_series(
     forwards would require knowing the starting state, which is precisely what
     we lack.
     """
-    end = end or today_utc()
+    end = end or today_eastern()
     positions = {k.upper(): float(v) for k, v in current_positions.items()}
     cash = float(current_cash)
 
@@ -130,9 +135,10 @@ def reconstruct_nav_series(
             points.append(
                 NavPoint(
                     date=day_str,
-                    nav=cash + positions_value,
-                    cash=cash,
-                    positions_value=positions_value,
+                    # Cents: rounding dust would read as an account with money.
+                    nav=round(cash + positions_value, 2) + 0.0,
+                    cash=round(cash, 2) + 0.0,
+                    positions_value=round(positions_value, 2) + 0.0,
                     external_flow=external,
                     source=SOURCE_RECONSTRUCTED,
                 )
@@ -162,24 +168,25 @@ class Backfiller:
         self.settings = settings
         self.ledger = ledger
         self.audit = audit
-        self._attempted: set[str] = set()
+        self._attempted: set[tuple[str, date]] = set()
+        self.flows = FlowStore(settings.state_dir)
+        self._flows_checked: dict[str, float] = {}
 
     def backfill(self, broker: Broker, months: int = 6, force: bool = False) -> int:
         """Populate history for one account. Returns points written.
 
-        Runs at most once per broker per process unless forced: IBKR rate
+        Runs at most once a day per broker unless forced: IBKR rate
         limits its performance endpoint to roughly one call per 15 minutes,
         and Schwab reconstruction costs a transaction call plus one price
         call per held symbol.
         """
-        if not force and broker.name in self._attempted:
+        today = today_eastern()
+        if not force and (broker.name, today) in self._attempted:
             return 0
-        self._attempted.add(broker.name)
+        self._attempted.add((broker.name, today))
 
-        start = months_ago(today_utc(), months)
-        earliest = self.ledger.earliest(broker.name)
-        if earliest is not None and earliest <= start and not force:
-            return 0            # the ledger already reaches far enough back
+        # Even a long ledger has holes, on days nobody opened the dashboard.
+        start = months_ago(today, months)
 
         try:
             points = self._from_broker(broker, months)
@@ -194,13 +201,27 @@ class Backfiller:
             self._record(broker, 0, "no data", None)
             return 0
 
-        written = self.ledger.fill_gaps(broker.name, points)
+        written = self.ledger.fill_gaps(broker.name, points, redo_estimates=force)
         log.info(
             "%s: backfilled %d NAV point(s) from %s",
             broker.name, written, points[0].source if points else "?",
         )
         self._record(broker, written, points[0].source if points else "?", None)
         return written
+
+    def refresh_flows(self, broker: Broker, months: int = 6) -> bool:
+        """Look for new deposits and withdrawals. True when any changed."""
+        now = time.monotonic()
+        checked = self._flows_checked.get(broker.name)
+        if checked is not None and now - checked < FLOW_REFRESH_SECONDS:
+            return False
+        self._flows_checked[broker.name] = now
+        end = today_eastern()
+        start = months_ago(end, months)
+        transactions = broker.get_transactions(start, end)
+        if transactions is None:
+            return False
+        return self.flows.update(broker.name, daily_flows(transactions), start)
 
     def _from_broker(self, broker: Broker, months: int) -> list[NavPoint] | None:
         try:
@@ -210,7 +231,7 @@ class Backfiller:
             return None
 
     def _reconstruct(self, broker: Broker, start: date) -> list[NavPoint]:
-        end = today_utc()
+        end = today_eastern()
         transactions = broker.get_transactions(start, end)
         if transactions is None:
             log.info(
@@ -219,8 +240,12 @@ class Backfiller:
             )
             return []
 
-        positions = {p.symbol: p.quantity for p in broker.get_positions()}
+        held = broker.get_positions()
+        positions = {p.symbol: p.quantity for p in held}
         balances = broker.get_available_cash()
+        # Cash available leaves out money set aside for working orders.
+        cash = (balances.cash_available if balances.account_value is None
+                else balances.account_value - sum(p.market_value for p in held))
 
         # Every symbol we hold now, plus everything traded in the window,
         # since a position may have been closed part-way through.
@@ -237,7 +262,7 @@ class Backfiller:
 
         return reconstruct_nav_series(
             current_positions=positions,
-            current_cash=balances.cash_available,
+            current_cash=cash,
             transactions=transactions,
             prices=prices,
             start=start,

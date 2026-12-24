@@ -307,6 +307,8 @@ button.danger { background: var(--red); border-color: var(--red); color: #fff; }
 .ret-neg { color: #ff8b85; }
 .ret-none { color: var(--muted); font-weight: 400; }
 .ret-partial::after { content: "*"; color: var(--amber); font-weight: 700; }
+.returns-group { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 4px; }
+.returns-member .returns-name { padding-left: 14px; }
 .returns-total { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 4px; }
 
 @media (max-width: 620px) {

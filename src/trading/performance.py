@@ -25,9 +25,11 @@ import json
 import os
 import threading
 from dataclasses import asdict, dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
+
+from .validation import _EASTERN
 
 #: The windows the dashboard reports, in calendar months.
 DEFAULT_WINDOWS: tuple[tuple[str, int], ...] = (
@@ -50,8 +52,14 @@ _SOURCE_RANK = {
 }
 
 
-def today_utc() -> date:
-    return datetime.now(timezone.utc).date()
+#: Below this an account counts as empty: a few cents left by rounding or
+#: interest must not be the base of a return.
+MIN_FUNDED = 1.0
+
+
+def today_eastern() -> date:
+    """The market's date. In UTC, an evening reading would land on tomorrow."""
+    return datetime.now(_EASTERN).date()
 
 
 def months_ago(anchor: date, months: int) -> date:
@@ -72,7 +80,7 @@ def months_ago(anchor: date, months: int) -> date:
 class NavPoint:
     """One account-value observation, on one date, for one broker."""
 
-    date: str                       # YYYY-MM-DD (UTC)
+    date: str                       # YYYY-MM-DD (Eastern)
     nav: float                      # cash + marked-to-market positions
     cash: float = 0.0
     positions_value: float = 0.0
@@ -134,9 +142,14 @@ class BrokerPerformance:
                 round(self.current_nav, 2) if self.current_nav is not None else None
             ),
             "windows": [w.to_dict() for w in self.windows],
-            "series": [p.to_dict() for p in self.series] if include_series else [],
+            "series": series_to_dicts(self.series) if include_series else [],
             "error": self.error,
         }
+
+
+def series_to_dicts(points: list[NavPoint]) -> list[dict[str, Any]]:
+    """Points for the chart, each with its growth-of-100 ``index``."""
+    return [{**p.to_dict(), "index": i} for p, i in zip(points, return_index(points))]
 
 
 # --- the ledger --------------------------------------------------------------
@@ -240,9 +253,17 @@ class NavLedger:
         series = self.series(broker)
         return series[0].as_date if series else None
 
-    def fill_gaps(self, broker: str, points: Iterable[NavPoint]) -> int:
-        """Write backfilled points, but never overwrite a real observation."""
-        existing = {p.date for p in self.series(broker)}
+    def fill_gaps(
+        self, broker: str, points: Iterable[NavPoint], redo_estimates: bool = False
+    ) -> int:
+        """Write backfilled points, but never overwrite a real observation.
+
+        ``redo_estimates`` also replaces points that were reconstructed before.
+        """
+        existing = {
+            p.date for p in self.series(broker)
+            if not (redo_estimates and p.source == SOURCE_RECONSTRUCTED)
+        }
         fresh = [p for p in points if p.date not in existing]
         return self.record_many(broker, fresh) if fresh else 0
 
@@ -260,7 +281,7 @@ def time_weighted_return(points: list[NavPoint]) -> float | None:
         TWR = Π (1 + r_i) - 1
 
     Returns ``None`` when there is no usable pair of points. A step whose
-    prior NAV is zero or negative (a fully withdrawn account) cannot produce
+    prior NAV is under ``MIN_FUNDED`` (a fully withdrawn account) cannot produce
     a meaningful ratio, so the chain restarts rather than dividing by it.
     """
     if len(points) < 2:
@@ -269,7 +290,7 @@ def time_weighted_return(points: list[NavPoint]) -> float | None:
     factor = 1.0
     used = 0
     for prev, cur in zip(points, points[1:]):
-        if prev.nav <= 0:
+        if prev.nav < MIN_FUNDED:
             continue
         adjusted_end = cur.nav - cur.external_flow
         if adjusted_end <= 0:
@@ -289,7 +310,7 @@ def compute_window(
     anchor: date | None = None,
 ) -> PerformanceWindow:
     """Return performance over the trailing ``months``, honestly labelled."""
-    anchor = anchor or today_utc()
+    anchor = anchor or today_eastern()
     cutoff = months_ago(anchor, months)
     requested_days = (anchor - cutoff).days
 
@@ -359,53 +380,57 @@ def compute_windows(
 
 
 def combine_series(series_by_broker: dict[str, list[NavPoint]]) -> list[NavPoint]:
-    """Sum brokers into one portfolio series on their common dates.
+    """Sum accounts into one portfolio series.
 
-    Only dates where *every* contributing broker has a point are used. Summing
-    a date where one broker is missing would show a fake overnight collapse in
-    the combined line.
+    An account with no reading on a day keeps its last known value, so a gap
+    in one account neither fakes a collapse nor throws away the others' day
+    (and any deposit on it). An account that joins later arrives as money
+    moved in, not as profit.
     """
-    non_empty = {b: s for b, s in series_by_broker.items() if s}
-    if not non_empty:
-        return []
-    if len(non_empty) == 1:
-        only = next(iter(non_empty.values()))
-        return [
-            NavPoint(p.date, p.nav, p.cash, p.positions_value, p.external_flow,
-                     p.source)
-            for p in only
-        ]
-
     by_date: dict[str, dict[str, NavPoint]] = {}
-    for broker, points in non_empty.items():
+    for account, points in series_by_broker.items():
         for point in points:
-            by_date.setdefault(point.date, {})[broker] = point
+            by_date.setdefault(point.date, {})[account] = point
 
     combined: list[NavPoint] = []
+    held: dict[str, NavPoint] = {}
     for day in sorted(by_date):
-        entries = by_date[day]
-        if len(entries) < len(non_empty):
-            continue
-        points = list(entries.values())
+        flow = 0.0
+        for account, point in by_date[day].items():
+            joining = account not in held and combined
+            flow += point.nav if joining else point.external_flow
+            held[account] = point
         combined.append(
             NavPoint(
                 date=day,
-                nav=sum(p.nav for p in points),
-                cash=sum(p.cash for p in points),
-                positions_value=sum(p.positions_value for p in points),
-                external_flow=sum(p.external_flow for p in points),
-                source=min((p.source for p in points),
+                nav=sum(p.nav for p in held.values()),
+                cash=sum(p.cash for p in held.values()),
+                positions_value=sum(p.positions_value for p in held.values()),
+                external_flow=flow,
+                source=min((p.source for p in held.values()),
                            key=lambda s: _SOURCE_RANK.get(s, 0)),
             )
         )
     return combined
 
 
+def return_index(points: list[NavPoint]) -> list[float]:
+    """Growth of 100 at each point, with deposits and withdrawals taken out."""
+    level = 100.0
+    out = [level] if points else []
+    for prev, cur in zip(points, points[1:]):
+        adjusted_end = cur.nav - cur.external_flow
+        if prev.nav >= MIN_FUNDED and adjusted_end > 0:
+            level *= adjusted_end / prev.nav
+        out.append(round(level, 4))
+    return out
+
+
 def nav_from_snapshot(
     cash: float, positions_value: float, day: date | None = None
 ) -> NavPoint:
     return NavPoint(
-        date=(day or today_utc()).isoformat(),
+        date=(day or today_eastern()).isoformat(),
         nav=cash + positions_value,
         cash=cash,
         positions_value=positions_value,
@@ -417,7 +442,7 @@ def nav_from_snapshot(
 def trim_series(points: list[NavPoint], months: int = 6,
                 anchor: date | None = None) -> list[NavPoint]:
     """Points inside the longest reported window, for charting."""
-    cutoff = months_ago(anchor or today_utc(), months)
+    cutoff = months_ago(anchor or today_eastern(), months)
     return [p for p in points if p.as_date >= cutoff]
 
 

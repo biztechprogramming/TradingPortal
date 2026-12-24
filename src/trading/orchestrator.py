@@ -12,6 +12,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import replace
+from datetime import datetime
+from datetime import time as dtime
 from typing import Any
 
 from . import audit as A
@@ -22,6 +24,7 @@ from .candles import CandleService, CandleStore
 from .display import CandleRefresher, Shared
 from .brokers import build_brokers, verify_environment
 from .brokers.base import Broker
+from .brokers.simulated import ShadowBroker
 from .config import Settings
 from .performance import (
     DEFAULT_WINDOWS,
@@ -31,7 +34,8 @@ from .performance import (
     combine_series,
     compute_windows,
     nav_from_snapshot,
-    today_utc,
+    series_to_dicts,
+    today_eastern,
     trim_series,
 )
 from .errors import (
@@ -67,7 +71,8 @@ from .models import (
 from .state import StateStore
 from .strategy import Strategy
 from .fund_accounts import FundAccountStore
-from .funds import FundPlanner
+from .flows import apply_flows, from_first_funded
+from .funds import EASTERN, FundPlanner
 from .execution import ExecutionEngine, SharedQuotes
 from .validation import market_status
 
@@ -318,7 +323,7 @@ class TradingService:
         return snapshot
 
     def _record_nav(self, broker: Broker, snapshot: BrokerSnapshot) -> None:
-        """Write one NAV point per account per day, from observed state.
+        """Write the account's value for the day, from observed state.
 
         This is the exact half of the performance picture: from today onward
         every account has a measured daily value, with no reconstruction and
@@ -326,8 +331,11 @@ class TradingService:
         """
         if snapshot.balances is None:
             return
-        day = today_utc().isoformat()
-        if self._nav_recorded.get(broker.name) == day:
+        if _is_shadow(broker):
+            return   # dry run: the values may be the simulator's own prices
+        day = today_eastern().isoformat()
+        stage = f"{day} {self._nav_stage(broker.name)}"
+        if self._nav_recorded.get(broker.name) == stage:
             return
         b = snapshot.balances
         positions_value = sum(p.market_value for p in snapshot.positions)
@@ -335,10 +343,19 @@ class TradingService:
         # leaves out cash set aside for working buys.
         cash = (b.account_value - positions_value if b.account_value is not None
                 else b.cash_available)
-        point = nav_from_snapshot(cash, positions_value)
-        if not self.nav.has_date(broker.name, day):
-            self.nav.record(broker.name, point)
-        self._nav_recorded[broker.name] = day
+        self.nav.record(broker.name, nav_from_snapshot(cash, positions_value))
+        self._nav_recorded[broker.name] = stage
+
+    def _nav_stage(self, account: str) -> str:
+        """Which of the day's readings this is; the latest one counts.
+
+        The first reading of the day stands in until the close, and a fund
+        account is read once more after its funds publish the day's price.
+        """
+        now = datetime.now(EASTERN).time()
+        if now >= dtime(21, 0) and self.fund_accounts.is_fund_only(account):
+            return "fund price"
+        return "close" if now >= dtime(16, 5) else "first"
 
     def _snapshot_all(self) -> dict[str, BrokerSnapshot]:
         """Snapshot every account, from one consistent set of brokers.
@@ -491,17 +508,22 @@ class TradingService:
                     if not broker.connected:
                         broker.connect()
                     self.backfiller.backfill(broker, months)
+                    if self.backfiller.refresh_flows(broker, months):
+                        # Read the value again, so it includes the money too.
+                        self._nav_recorded.pop(name, None)
             except Exception as exc:
                 entry.error = f"backfill unavailable: {exc}"
 
             series = self.nav.series(name)
+            flows = self.backfiller.flows.get(name)
+            if flows is not None:
+                series = apply_flows(series, flows)
+            series = from_first_funded(series)
             series_by_account[name] = series
             entry.series = trim_series(series, months)
             entry.windows = compute_windows(series)
             entry.current_nav = series[-1].nav if series else None
             per_account.append(entry)
-
-        combined = combine_series(series_by_account)
 
         # Group accounts into their broker family, so three Schwab accounts
         # roll up to one "schwab" figure as well as reporting individually.
@@ -509,16 +531,20 @@ class TradingService:
         for name, broker in self.brokers.items():
             by_type.setdefault(broker.broker_type, {})[name] = series_by_account[name]
 
-        grouped: list[dict[str, Any]] = []
-        for broker_type, members in sorted(by_type.items()):
+        def rollup(members: dict[str, list[NavPoint]]) -> dict[str, Any]:
             merged = combine_series(members)
-            grouped.append({
-                "broker_type": broker_type,
+            return {
                 "accounts": sorted(members),
                 "current_nav": round(merged[-1].nav, 2) if merged else None,
                 "windows": [w.to_dict() for w in compute_windows(merged)],
-                "series": [p.to_dict() for p in trim_series(merged, months)],
-            })
+                "series": series_to_dicts(trim_series(merged, months)),
+            }
+
+        fund_only = self.fund_accounts.names()
+        kinds = {
+            "etf": {n: s for n, s in series_by_account.items() if n not in fund_only},
+            "funds": {n: s for n, s in series_by_account.items() if n in fund_only},
+        }
 
         return {
             "generated_at": time.time(),
@@ -527,12 +553,16 @@ class TradingService:
             "accounts": [
                 e.to_dict() for e in sorted(per_account, key=lambda x: x.broker)
             ],
-            "by_broker": grouped,
-            "combined": {
-                "current_nav": round(combined[-1].nav, 2) if combined else None,
-                "windows": [w.to_dict() for w in compute_windows(combined)],
-                "series": [p.to_dict() for p in trim_series(combined, months)],
-            },
+            "by_broker": [
+                {"broker_type": t, **rollup(members)}
+                for t, members in sorted(by_type.items())
+            ],
+            #: QQQ/PSQ accounts and mutual-fund accounts, as on the status cards.
+            "by_kind": [
+                {"kind": kind, **rollup(members)}
+                for kind, members in kinds.items() if members
+            ],
+            "combined": rollup(series_by_account),
             "account_labels": {
                 name: {
                     "display_id": (
@@ -1729,6 +1759,11 @@ class _Group:
             "account_value": round(self.value, 2),
             "open_orders": self.orders,
         }
+
+
+def _is_shadow(broker: Broker) -> bool:
+    """True for a dry-run account, also behind a read-only wrapper."""
+    return isinstance(getattr(broker, "inner", broker), ShadowBroker)
 
 
 def _less_unreserved_buys(balances: Balances, orders: list[Order], *,

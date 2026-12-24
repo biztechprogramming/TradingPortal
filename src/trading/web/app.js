@@ -1399,6 +1399,7 @@ function attachCandleCrosshair(symbol) {
 // surface. They passed the lightness/chroma/CVD/normal-vision/contrast checks
 // on the all-pairs list; swapping them by eye would break that.
 const SERIES_COLORS = ['#3987e5', '#d95926', '#199e70'];
+const KIND_NAMES = { etf: 'QQQ/PSQ accounts', funds: 'Mutual-fund accounts' };
 const WINDOW_LABELS = ['1M', '2M', '3M', '6M'];
 
 const fmtPct = (v) => (v === null || v === undefined ? '—'
@@ -1430,19 +1431,19 @@ function renderReturns(perf) {
     <div>Account</div>${WINDOW_LABELS.map((l) => `<div>${l}</div>`).join('')}
   </div>`);
 
-  for (const account of perf.accounts || []) {
-    const meta = labels[account.broker] || {};
-    const badge = meta.read_only ? '<span class="badge-ro">READ-ONLY</span>' : '';
-    const nav = account.current_nav !== null ? fmtMoney(account.current_nav) : '—';
-    row(`${esc(account.broker)}${badge}`, `${esc(meta.display_id || '')} · ${nav}`,
-      account.windows);
-  }
-
-  for (const group of perf.by_broker || []) {
-    if ((group.accounts || []).length > 1) {
-      row(`${esc(group.broker_type)} — all accounts`,
-        `${group.accounts.length} accounts · ${fmtMoney(group.current_nav)}`,
-        group.windows);
+  // Each kind of account: its total, then the accounts in it.
+  for (const group of perf.by_kind || []) {
+    const count = group.accounts.length;
+    row(`<strong>${esc(KIND_NAMES[group.kind] || group.kind)}</strong>`,
+      `${count} account${count === 1 ? '' : 's'} · ${fmtMoney(group.current_nav)}`,
+      group.windows, 'returns-group');
+    for (const account of perf.accounts || []) {
+      if (!group.accounts.includes(account.broker)) continue;
+      const meta = labels[account.broker] || {};
+      const badge = meta.read_only ? '<span class="badge-ro">READ-ONLY</span>' : '';
+      const nav = account.current_nav !== null ? fmtMoney(account.current_nav) : '—';
+      row(`${esc(account.broker)}${badge}`, `${esc(meta.display_id || '')} · ${nav}`,
+        account.windows, 'returns-member');
     }
   }
 
@@ -1452,39 +1453,42 @@ function renderReturns(perf) {
 
   $('returns').innerHTML = `<div class="returns-grid">${rows.join('')}</div>`;
 
-  const notes = new Set();
-  let anyPartial = false;
+  const starts = new Set();
+  let estimated = false;
   for (const source of [...(perf.accounts || []), perf.combined || {}]) {
     for (const w of source.windows || []) {
-      if (w.note) notes.add(w.note);
-      if (w.twr_pct !== null && !w.complete) anyPartial = true;
+      if (w.twr_pct !== null && !w.complete) starts.add(w.start_date);
+      if ((w.sources || []).includes('reconstructed')) estimated = true;
     }
   }
   const lines = [];
-  if (anyPartial) {
-    lines.push('<strong>*</strong> This period is only partly covered — the '
-      + 'history does not reach that far back yet.');
+  if (starts.size) {
+    lines.push(`<strong>*</strong> Covers less than the whole period: history starts ${
+      esc([...starts].sort().join(' or '))}. Point at a number for its own dates.`);
   }
-  for (const note of notes) lines.push(esc(note));
+  if (estimated) {
+    lines.push('Days without a recorded value are worked out from transactions and '
+      + 'closing prices; check them against your broker statement.');
+  }
   $('perf-notes').innerHTML = lines.length
     ? `<div class="alert alert-warn" style="margin-top:12px">${lines.join('<br>')}</div>`
     : '';
 }
 
 /**
- * Series to plot. One line per broker family plus the combined portfolio —
- * at most three, which is the validated cap for this palette.
+ * Series to plot: the QQQ/PSQ accounts, the mutual-fund accounts and the
+ * combined portfolio — at most three, which is the validated cap for this palette.
  */
 function chartSeries(perf) {
   const out = [];
-  for (const group of perf.by_broker || []) {
+  for (const group of perf.by_kind || []) {
     if ((group.series || []).length > 1) {
-      out.push({ name: group.broker_type, points: group.series });
+      out.push({ name: { etf: 'QQQ/PSQ', funds: 'Funds' }[group.kind], points: group.series });
     }
   }
   const combined = perf.combined?.series || [];
   if (combined.length > 1 && out.length !== 1) {
-    out.push({ name: 'combined', points: combined });
+    out.push({ name: 'Combined', points: combined });
   }
   return out.slice(0, 3).map((s, i) => ({ ...s, color: SERIES_COLORS[i] }));
 }
@@ -1505,19 +1509,16 @@ function renderChart(perf) {
     return;
   }
 
-  // Index every series to 100 at its first point. Accounts differ hugely in
-  // size; indexing puts them on ONE axis instead of reaching for a second.
+  // Every series is growth of 100 from its first point, deposits taken out by
+  // the server. Accounts differ hugely in size; this puts them on ONE axis.
   const dates = [...new Set(series.flatMap((s) => s.points.map((p) => p.date)))].sort();
   const xOf = new Map(dates.map((d, i) => [d, i]));
-  const indexed = series.map((s) => {
-    const base = s.points[0].nav || 1;
-    return {
-      ...s,
-      values: s.points.map((p) => ({
-        date: p.date, x: xOf.get(p.date), y: (p.nav / base) * 100, nav: p.nav,
-      })),
-    };
-  });
+  const indexed = series.map((s) => ({
+    ...s,
+    values: s.points.map((p) => ({
+      date: p.date, x: xOf.get(p.date), y: p.index, nav: p.nav,
+    })),
+  }));
 
   const all = indexed.flatMap((s) => s.values.map((v) => v.y));
   let lo = Math.min(...all, 100);
@@ -1584,7 +1585,7 @@ function renderChart(perf) {
   }).join('');
 
   host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"
-      role="img" aria-label="Account value indexed to 100">
+      role="img" aria-label="Growth of 100, deposits excluded">
     ${gridlines}${baseline}${xLabels}${paths}
     <line id="crosshair" class="crosshair" y1="${M.top}" y2="${M.top + plotH}" style="display:none"/>
     <rect id="hit" x="${M.left}" y="${M.top}" width="${plotW}" height="${plotH}" fill="transparent"/>

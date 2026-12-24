@@ -1086,6 +1086,8 @@ def _parse_transaction(raw: dict[str, Any]) -> Transaction | None:
     symbol = ""
     quantity = 0.0
     price = 0.0
+    cost = 0.0
+    cash_equivalent = False
     for item in raw.get("transferItems", []) or []:
         instrument = item.get("instrument", {}) or {}
         asset_type = str(instrument.get("assetType", "")).upper()
@@ -1094,9 +1096,19 @@ def _parse_transaction(raw: dict[str, Any]) -> Transaction | None:
         symbol = str(instrument.get("symbol", "")).upper()
         quantity = float(item.get("amount", 0) or 0)
         price = float(item.get("price", 0) or 0)
+        cost = float(item.get("cost", 0) or 0)
+        cash_equivalent = asset_type == "CASH_EQUIVALENT"
         break
 
-    if kind == "TRADE":
+    if kind == "TRADE" and cash_equivalent and net_amount and cost:
+        # Money-fund sweeps: netAmount has the wrong sign, cost the right one.
+        net_amount = cost
+
+    if kind == "TRADE" and cash_equivalent and not net_amount:
+        # "System transfer": a money fund that arrived without being bought.
+        normalised = "TRANSFER"
+        external = quantity * price
+    elif kind == "TRADE":
         normalised = "TRADE"
         external = 0.0            # a trade never changes account value
     elif kind == "DIVIDEND_OR_INTEREST":

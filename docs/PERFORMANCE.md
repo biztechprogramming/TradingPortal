@@ -19,8 +19,11 @@ uniform way, so this is built in three layers.
 
 ### 1. The NAV ledger — exact, but only from installation onward
 
-Every time the dashboard or CLI reads an account, the system records one point
-per account per day:
+When the dashboard or CLI reads an account, the system records its value for
+that day (Eastern time). A reading after the close replaces the day's first
+one, and a mutual-fund account is read again after 9 pm, once its funds have
+published the day's price. Nothing is recorded in dry-run mode, where prices
+may be the simulator's:
 
 ```
 NAV = cash available + Σ (position quantity × market price)
@@ -73,7 +76,16 @@ statements before relying on it.
 
 A measured snapshot always beats a reconstructed one for the same date —
 observed history is never overwritten by an estimate. Backfill only fills dates
-the ledger does not already have.
+the ledger does not already have. It runs once a day, so days when nobody opened
+the dashboard are filled in too.
+
+### Deposits and withdrawals
+
+A daily reading cannot tell a deposit from a gain. Every half hour the Schwab
+transaction feed is checked for money crossing the account boundary; the daily
+totals are kept in `var/state/account_flows.json` and taken out of every return.
+IBKR's gateway does not list transactions, so an IBKR deposit still looks like
+a gain.
 
 ---
 
@@ -128,10 +140,11 @@ succeeds or enough days accrue.
 
 ## The chart
 
-One line per broker family plus the combined portfolio, capped at three series.
+One line for the QQQ/PSQ accounts, one for the mutual-fund accounts, and one for
+the combined portfolio. The table below it is grouped the same way.
 
-Accounts differ enormously in size, so every series is **indexed to 100 at the
-start of the window**. That puts them on a single shared axis — a second y-axis
+Accounts differ enormously in size, so every series is **growth of 100 since its
+own first day**, with deposits and withdrawals taken out. That puts them on a single shared axis — a second y-axis
 would let two unrelated scales imply crossings and gaps that do not exist.
 Hover for a crosshair with the indexed value and the actual dollar NAV on that
 date.
@@ -154,8 +167,8 @@ by eye.
   further back than about 6 months.
 - **Returns are gross of taxes** and of any fees the broker does not report as
   transactions.
-- **Combined figures use only dates where every account has a point.** Summing
-  a date where one account is missing would show a fake overnight collapse.
+- **Combined figures carry an account's last value over days it has no reading
+  for.** An account that joins later counts as money moved in, not as a gain.
 
 ---
 
@@ -166,9 +179,10 @@ by eye.
 | NAV ledger | `var/state/nav_history.jsonl` |
 | Maths and windows | `src/trading/performance.py` |
 | Reconstruction | `src/trading/backfill.py` |
+| Deposits and withdrawals | `src/trading/flows.py`, `var/state/account_flows.json` |
 | API | `GET /api/performance?months=6&backfill=true` |
 | CLI | `./qqq performance [--json] [--no-backfill]` |
-| Tests | `tests/test_performance.py` (45 cases) |
+| Tests | `tests/test_performance.py`, `tests/test_flows.py` |
 
 To rebuild history from scratch, delete `nav_history.jsonl` and run
 `cli performance` — backfill will re-derive what the brokers can supply. Your

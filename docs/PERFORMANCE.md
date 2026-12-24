@@ -4,7 +4,7 @@ The dashboard reports, for every account and for the portfolio as a whole:
 
 - current holdings — **every** position, not just QQQ and PSQ
 - cash, buying power, and total account value
-- **time-weighted returns over 1, 2, 3 and 6 months**
+- **time-weighted returns over 1, 3, 6 and 9 months and 1 year**
 - account value over time, charted
 
 `./qqq performance`, `GET /api/performance`, and the
@@ -34,7 +34,7 @@ Stored append-only in `var/state/nav_history.jsonl`, one JSON object per line,
 identically for Schwab and IBKR.
 
 Its limitation is obvious: **on day one it is empty**, so it cannot answer a
-6-month question yet.
+1-year question yet.
 
 ### 2. Broker-supplied history — used when it exists
 
@@ -54,7 +54,7 @@ available answer. Two caveats shaped the implementation:
 
 ### 3. Reconstruction — Schwab's fallback
 
-Schwab does expose ~180 days of transactions and daily price history, which is
+Schwab does expose more than a year of transactions and daily price history, which is
 enough to rebuild the series. The algorithm rolls the portfolio **backwards**:
 
 1. Start from what the account holds *now* — the one state we know exactly.
@@ -160,11 +160,11 @@ by eye.
 
 ## Interpreting it honestly
 
-- **These are account returns, not strategy returns.** A 6-month window mostly
+- **These are account returns, not strategy returns.** A 1-year window mostly
   reflects whatever you were doing before this system existed.
 - **Reconstructed history is an estimate.** Cross-check against statements.
-- **Schwab's transaction window is ~180 days**, so reconstruction cannot reach
-  further back than about 6 months.
+- **IBKR history starts when this system did.** Its gateway cannot supply older
+  values, so the account joins the totals on that day.
 - **Returns are gross of taxes** and of any fees the broker does not report as
   transactions.
 - **Combined figures carry an account's last value over days it has no reading
@@ -180,7 +180,7 @@ by eye.
 | Maths and windows | `src/trading/performance.py` |
 | Reconstruction | `src/trading/backfill.py` |
 | Deposits and withdrawals | `src/trading/flows.py`, `var/state/account_flows.json` |
-| API | `GET /api/performance?months=6&backfill=true` |
+| API | `GET /api/performance?months=12&backfill=true` |
 | CLI | `./qqq performance [--json] [--no-backfill]` |
 | Tests | `tests/test_performance.py`, `tests/test_flows.py` |
 

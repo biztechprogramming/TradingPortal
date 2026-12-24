@@ -1403,7 +1403,7 @@ function attachCandleCrosshair(symbol) {
 // on the all-pairs list; swapping them by eye would break that.
 const SERIES_COLORS = ['#3987e5', '#d95926', '#199e70'];
 const KIND_NAMES = { etf: 'QQQ/PSQ accounts', funds: 'Mutual-fund accounts' };
-const WINDOW_LABELS = ['1M', '2M', '3M', '6M'];
+const WINDOW_LABELS = ['1M', '3M', '6M', '9M', '1Y'];
 
 const fmtPct = (v) => (v === null || v === undefined ? '—'
   : `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`);

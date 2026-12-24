@@ -28,6 +28,7 @@ from .brokers.simulated import ShadowBroker
 from .config import Settings
 from .performance import (
     DEFAULT_WINDOWS,
+    HISTORY_MONTHS,
     BrokerPerformance,
     NavLedger,
     NavPoint,
@@ -120,6 +121,8 @@ class TradingService:
         self._fills_cache: dict[str, tuple[float, dict[str, Any] | None]] = {}
         self.backfiller = Backfiller(settings, self.nav, self.audit)
         self._nav_recorded: dict[str, str] = {}
+        self._history_load_lock = threading.Lock()
+        self._history_errors: dict[str, str] = {}
         #: Real "can this account trade right now" answers, on a timer.
         self.health = HealthMonitor(
             lambda: dict(self.brokers),
@@ -490,29 +493,26 @@ class TradingService:
         }
 
     def performance(
-        self, months: int = 6, backfill: bool = True
+        self, months: int = HISTORY_MONTHS, backfill: bool = True, wait: bool = True
     ) -> dict[str, Any]:
         """Per-account, per-broker and combined returns over the windows.
 
         ``backfill`` reaches out to the brokers for history that predates
-        this system; it self-limits to one attempt per account per process
-        because IBKR rate limits its performance endpoint hard.
+        this system; it self-limits to one attempt per account per day
+        because IBKR rate limits its performance endpoint hard. With
+        ``wait=False`` that runs in the background and this answers at once
+        from what is already stored.
         """
+        if backfill and wait:
+            self._load_history(months)
+        elif backfill:
+            self._load_history_in_background(months)
         per_account: list[BrokerPerformance] = []
         series_by_account: dict[str, list[NavPoint]] = {}
 
         for name, broker in self.brokers.items():
             entry = BrokerPerformance(broker=name)
-            try:
-                if backfill:
-                    if not broker.connected:
-                        broker.connect()
-                    self.backfiller.backfill(broker, months)
-                    if self.backfiller.refresh_flows(broker, months):
-                        # Read the value again, so it includes the money too.
-                        self._nav_recorded.pop(name, None)
-            except Exception as exc:
-                entry.error = f"backfill unavailable: {exc}"
+            entry.error = self._history_errors.get(name) if backfill else None
 
             series = self.nav.series(name)
             flows = self.backfiller.flows.get(name)
@@ -574,6 +574,26 @@ class TradingService:
                 for name, broker in self.brokers.items()
             },
         }
+
+    def _load_history(self, months: int) -> None:
+        """Ask the brokers for older values and for deposits, when due."""
+        with self._history_load_lock:
+            for name, broker in self.brokers.items():
+                try:
+                    if not broker.connected:
+                        broker.connect()
+                    self.backfiller.backfill(broker, months)
+                    if self.backfiller.refresh_flows(broker, months):
+                        # Read the value again, so it includes the money too.
+                        self._nav_recorded.pop(name, None)
+                    self._history_errors.pop(name, None)
+                except Exception as exc:
+                    self._history_errors[name] = f"backfill unavailable: {exc}"
+
+    def _load_history_in_background(self, months: int) -> None:
+        if not self._history_load_lock.locked():
+            threading.Thread(target=self._load_history, args=(months,),
+                             name="account-history", daemon=True).start()
 
     def holdings(self) -> dict[str, Any]:
         """Every position in every account, not just the two traded symbols."""

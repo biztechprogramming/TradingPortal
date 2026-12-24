@@ -475,7 +475,7 @@ def test_performance_report_shape(tmp_path):
     svc.status()
     report = svc.performance(backfill=False)
 
-    assert report["windows"] == ["1M", "2M", "3M", "6M"]
+    assert report["windows"] == ["1M", "3M", "6M", "9M", "1Y"]
     assert {a["broker"] for a in report["accounts"]} == set(svc.brokers)
     assert {g["broker_type"] for g in report["by_broker"]} == {"schwab", "ibkr"}
     assert report["combined"]["current_nav"] == pytest.approx(15_000)

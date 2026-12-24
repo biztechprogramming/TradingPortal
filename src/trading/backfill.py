@@ -6,7 +6,7 @@ to rebuild history from what the brokers *can* tell us:
 
 * **IBKR** publishes its own Portfolio Analyst NAV series. When available
   that is used directly — it is the broker's own arithmetic.
-* **Schwab** has no performance endpoint, but does expose ~180 days of
+* **Schwab** has no performance endpoint, but does expose a year or more of
   transactions and daily price history. Those are enough to roll the current
   portfolio backwards day by day and mark it to market.
 
@@ -29,6 +29,7 @@ from .config import Settings
 from .flows import FlowStore, daily_flows
 from .models import Transaction
 from .performance import (
+    HISTORY_MONTHS,
     SOURCE_RECONSTRUCTED,
     NavLedger,
     NavPoint,
@@ -40,6 +41,11 @@ log = logging.getLogger("trading.backfill")
 
 #: How often to ask a broker for new deposits and withdrawals.
 FLOW_REFRESH_SECONDS = 1800.0
+
+
+def _history_start(today: date, months: int) -> date:
+    """A week early, so a period that starts on a holiday has a value before it."""
+    return months_ago(today, months) - timedelta(days=7)
 
 
 class PriceLookup:
@@ -171,8 +177,10 @@ class Backfiller:
         self._attempted: set[tuple[str, date]] = set()
         self.flows = FlowStore(settings.state_dir)
         self._flows_checked: dict[str, float] = {}
+        #: Closes already fetched today, shared by accounts holding the same.
+        self._closes: dict[tuple[str, date, date], dict[str, float]] = {}
 
-    def backfill(self, broker: Broker, months: int = 6, force: bool = False) -> int:
+    def backfill(self, broker: Broker, months: int = HISTORY_MONTHS, force: bool = False) -> int:
         """Populate history for one account. Returns points written.
 
         Runs at most once a day per broker unless forced: IBKR rate
@@ -186,7 +194,7 @@ class Backfiller:
         self._attempted.add((broker.name, today))
 
         # Even a long ledger has holes, on days nobody opened the dashboard.
-        start = months_ago(today, months)
+        start = _history_start(today, months)
 
         try:
             points = self._from_broker(broker, months)
@@ -209,7 +217,7 @@ class Backfiller:
         self._record(broker, written, points[0].source if points else "?", None)
         return written
 
-    def refresh_flows(self, broker: Broker, months: int = 6) -> bool:
+    def refresh_flows(self, broker: Broker, months: int = HISTORY_MONTHS) -> bool:
         """Look for new deposits and withdrawals. True when any changed."""
         now = time.monotonic()
         checked = self._flows_checked.get(broker.name)
@@ -217,7 +225,7 @@ class Backfiller:
             return False
         self._flows_checked[broker.name] = now
         end = today_eastern()
-        start = months_ago(end, months)
+        start = _history_start(end, months)
         transactions = broker.get_transactions(start, end)
         if transactions is None:
             return False
@@ -254,7 +262,7 @@ class Backfiller:
 
         prices = PriceLookup()
         for symbol in sorted(symbols):
-            history = broker.get_price_history(symbol, start - timedelta(days=7), end)
+            history = self._closes_for(broker, symbol, start - timedelta(days=7), end)
             if history:
                 prices.add(symbol, history)
             else:
@@ -268,6 +276,18 @@ class Backfiller:
             start=start,
             end=end,
         )
+
+    def _closes_for(
+        self, broker: Broker, symbol: str, start: date, end: date
+    ) -> dict[str, float] | None:
+        key = (symbol, start, end)
+        if key not in self._closes:
+            history = broker.get_price_history(symbol, start, end)
+            if not history:
+                return history
+            self._closes = {k: v for k, v in self._closes.items() if k[2] == end}
+            self._closes[key] = history
+        return self._closes[key]
 
     def _record(
         self, broker: Broker, written: int, source: str, error: str | None

@@ -284,7 +284,7 @@ button.danger { background: var(--red); border-color: var(--red); color: #fff; }
 .returns-grid { display: grid; gap: 10px; }
 .returns-row {
   display: grid;
-  grid-template-columns: minmax(150px, 1.4fr) repeat(4, minmax(74px, 1fr));
+  grid-template-columns: minmax(150px, 1.4fr) repeat(5, minmax(74px, 1fr));
   gap: 8px;
   align-items: center;
 }
@@ -312,7 +312,8 @@ button.danger { background: var(--red); border-color: var(--red); color: #fff; }
 .returns-total { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 4px; }
 
 @media (max-width: 620px) {
-  .returns-row { grid-template-columns: 1fr repeat(4, minmax(58px, 1fr)); }
+  .returns-row { grid-template-columns: repeat(5, 1fr); gap: 5px; }
+  .returns-row > :first-child { grid-column: 1 / -1; }
   .returns-cell { font-size: 12.5px; padding: 4px; }
 }
 

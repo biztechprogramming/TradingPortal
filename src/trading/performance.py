@@ -34,10 +34,13 @@ from .validation import _EASTERN
 #: The windows the dashboard reports, in calendar months.
 DEFAULT_WINDOWS: tuple[tuple[str, int], ...] = (
     ("1M", 1),
-    ("2M", 2),
     ("3M", 3),
     ("6M", 6),
+    ("9M", 9),
+    ("1Y", 12),
 )
+#: How much history the windows and the chart need.
+HISTORY_MONTHS = max(months for _, months in DEFAULT_WINDOWS)
 
 #: How a NAV point was obtained, worst-to-best confidence. Surfaced in the UI
 #: so a reconstructed number is never mistaken for a measured one.
@@ -439,7 +442,7 @@ def nav_from_snapshot(
     )
 
 
-def trim_series(points: list[NavPoint], months: int = 6,
+def trim_series(points: list[NavPoint], months: int = HISTORY_MONTHS,
                 anchor: date | None = None) -> list[NavPoint]:
     """Points inside the longest reported window, for charting."""
     cutoff = months_ago(anchor or today_eastern(), months)

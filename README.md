@@ -146,7 +146,7 @@ documented publicly.
 
 > **What this system does:** records its own daily NAV per account (exact, but
 > only from installation onward), and backfills what it can — IBKR's own series
-> where available, and for Schwab a reconstruction from ~180 days of
+> where available, and for Schwab a reconstruction from a year of
 > transactions plus daily closes. Every figure is labelled with its provenance,
 > and windows that history cannot cover are marked partial rather than
 > silently shortened. See [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
@@ -296,7 +296,7 @@ Prints a URL containing the token. Three large buttons, plus:
   errors, and a READ-ONLY badge where trading is not permitted
 - a combined summary across every account
 - **all holdings in every account** — not just QQQ and PSQ
-- **performance**: time-weighted returns over 1M / 2M / 3M / 6M per account,
+- **performance**: time-weighted returns over 1M / 3M / 6M / 9M / 1Y per account,
   per broker and combined, plus an indexed account-value chart
 - a live activity feed from the audit log
 - a mode banner: blue (dry run), green (paper), pulsing red (live)
@@ -313,7 +313,7 @@ trading.cli …` also works, but only with the venv active *and*
 ./qqq status          # dashboard in the terminal
 ./qqq holdings        # every position in every account
 ./qqq accounts        # accounts and their trading permission
-./qqq performance     # returns over 1M / 2M / 3M / 6M
+./qqq performance     # returns over 1M / 3M / 6M / 9M / 1Y
 ./qqq long            # GO LONG
 ./qqq short           # GO SHORT
 ./qqq flat            # GO FLAT

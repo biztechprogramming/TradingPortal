@@ -23,6 +23,7 @@ from .config import ensure_api_token, load_settings
 from .errors import ConfirmationRequired, TradingError
 from .models import Command, TradingMode
 from .orchestrator import TradingService
+from .performance import HISTORY_MONTHS
 
 GREEN, RED, YELLOW, BLUE, DIM, RESET = (
     "\033[32m", "\033[31m", "\033[33m", "\033[34m", "\033[2m", "\033[0m"
@@ -794,10 +795,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_hold.add_argument("--json", action="store_true")
 
     p_perf = sub.add_parser(
-        "performance", help="account returns over 1M / 2M / 3M / 6M"
+        "performance", help="account returns over 1M / 3M / 6M / 9M / 1Y"
     )
     p_perf.add_argument("--json", action="store_true")
-    p_perf.add_argument("--months", type=int, default=6,
+    p_perf.add_argument("--months", type=int, default=HISTORY_MONTHS,
                         help="longest window to report and chart")
     p_perf.add_argument("--no-backfill", action="store_true",
                         help="use only locally recorded history")

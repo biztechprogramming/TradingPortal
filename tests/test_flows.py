@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import threading
 from datetime import date, datetime
 
 import pytest
 
 from trading import orchestrator
 from trading.backfill import PriceLookup, reconstruct_nav_series
-from trading.brokers.schwab import _parse_transaction
+from trading.brokers.schwab import SchwabBroker, _parse_transaction
 from trading.brokers.simulated import ShadowBroker
 from trading.flows import FlowStore, apply_flows, daily_flows, from_first_funded
 from trading.funds import EASTERN
@@ -159,3 +160,37 @@ def test_dry_run_values_are_never_recorded(tmp_path):
     svc = TradingService(s, brokers={"schwab:1": shadow})
     svc.status()
     assert svc.nav.series("schwab:1") == []
+
+
+def test_a_year_of_transactions_is_read_in_pieces_without_gaps(tmp_path):
+    broker = SchwabBroker(make_settings(tmp_path))
+    spans = []
+    broker._transactions_between = lambda a, b: spans.append((a, b)) or []
+    broker.get_transactions(date(2025, 12, 17), date(2026, 12, 24))
+    broker.close()
+    assert spans[0][0] == date(2025, 12, 17) and spans[-1][1] == date(2026, 12, 24)
+    assert all((b - a).days < 180 for a, b in spans)
+    assert all((n[0] - p[1]).days == 1 for p, n in zip(spans, spans[1:]))
+
+
+def test_the_dashboard_does_not_wait_for_history(tmp_path):
+    svc = service(tmp_path, "schwab:1")
+    svc.nav.record("schwab:1", pt("2026-12-03", 100))
+    asked, release = threading.Event(), threading.Event()
+    svc.backfiller.backfill = lambda *a, **k: (asked.set(), release.wait(5))
+    try:
+        assert svc.performance(wait=False)["combined"]["current_nav"] == 100
+        assert asked.wait(5)
+    finally:
+        release.set()
+
+
+def test_accounts_share_one_price_download(tmp_path):
+    svc = service(tmp_path, "schwab:1", "schwab:2")
+    calls = []
+    for broker in svc.brokers.values():
+        broker.set_position("QQQ", 1, 500.0)
+        broker.get_transactions = lambda start, end: []
+        broker.get_price_history = lambda sym, a, b: calls.append(sym) or {"2026-12-01": 500.0}
+        svc.backfiller.backfill(broker)
+    assert calls == ["QQQ"]

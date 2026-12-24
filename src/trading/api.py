@@ -38,6 +38,7 @@ from .logins import IbkrGatewayRestart, LoginError, SchwabLoginFlow, gateway_con
 from .models import Command
 from .order_actions import cancel_one_order, change_all_order_prices, change_order_price
 from .orchestrator import TradingService
+from .performance import HISTORY_MONTHS
 from .push import Hub, Source
 from .stops import cancel_stops, set_stops
 
@@ -330,10 +331,10 @@ def create_app(
 
     @app.get("/api/performance", dependencies=[Auth])
     def get_performance(
-        months: int = Query(6, ge=1, le=24),
+        months: int = Query(HISTORY_MONTHS, ge=1, le=24),
         backfill: bool = Query(True),
     ) -> dict[str, Any]:
-        return service.performance(months=months, backfill=backfill)
+        return service.performance(months=months, backfill=backfill, wait=False)
 
     @app.get("/api/accounts", dependencies=[Auth])
     def get_accounts() -> dict[str, Any]:
@@ -798,7 +799,7 @@ def create_app(
         "ladder": Source(service.ladder, 10, kicked=True),
         "holdings": Source(service.holdings, 10, kicked=True),
         "audit": Source(lambda: {"events": service.audit.tail(limit=80)}, 10, kicked=True),
-        "performance": Source(lambda: service.performance(months=6, backfill=True), 30),
+        "performance": Source(lambda: service.performance(wait=False), 30),
         "logins": Source(get_logins, 5, kicked=True),
         "candles": Source(candle_feed, 15),
         "recent": Source(recent_feed, 15),

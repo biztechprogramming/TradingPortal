@@ -38,7 +38,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import replace
-from datetime import date, datetime, time as dtime, timezone
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -87,6 +87,9 @@ TRANSACTION_TYPES = (
     "WIRE_OUT",
     "JOURNAL",
 )
+
+#: Longest span asked for at once.
+TRANSACTION_SPAN_DAYS = 180
 
 #: Types that represent money crossing the account boundary.
 EXTERNAL_FLOW_TYPES = frozenset({
@@ -776,9 +779,17 @@ class SchwabBroker(Broker):
     def get_transactions(self, start: date, end: date) -> list[Transaction] | None:
         """Activity for one account.
 
-        Schwab returns roughly the last 180 days, which is exactly the span
-        the 6-month performance window needs.
+        Schwab goes back more than a year but refuses a single request for
+        that much, so a long span is read in pieces.
         """
+        out: list[Transaction] = []
+        while start <= end:
+            stop = min(end, start + timedelta(days=TRANSACTION_SPAN_DAYS - 1))
+            out.extend(self._transactions_between(start, stop))
+            start = stop + timedelta(days=1)
+        return out
+
+    def _transactions_between(self, start: date, end: date) -> list[Transaction]:
         resp = self._request(
             "GET",
             f"/trader/v1/accounts/{self._account_hash}/transactions",

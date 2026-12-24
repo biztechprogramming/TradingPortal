@@ -219,6 +219,30 @@ def test_dashboard_assets_are_served(client):
     assert client.get("/styles.css").status_code == 200
 
 
+def test_every_file_a_page_asks_for_is_served_fresh(client):
+    import re
+
+    for path in ("/", "/study"):
+        files = re.findall(r'(?:src|href)="(/[\w-]+\.(?:js|css))"', client.get(path).text)
+        assert "/nav.js" in files and "/shell.css" in files
+        for name in files:
+            resp = client.get(name)
+            assert resp.status_code == 200, name
+            assert "no-store" in resp.headers["cache-control"]
+
+
+def test_every_dashboard_page_in_the_menu_exists(client):
+    import re
+
+    menu = re.findall(r"^  \['(\w+)', '", client.get("/nav.js").text, re.M)
+    html = client.get("/").text
+    shown = {p for group in re.findall(r'data-page="([\w ]+)"', html) for p in group.split()}
+    assert len(menu) == 10
+    assert set(menu) - {"study"} == shown   # Study is its own document
+    # The trade buttons exist once, shared by the two pages that show them.
+    assert html.count('id="btn-long"') == 1
+
+
 def test_audit_endpoint_returns_events(client):
     client.post("/api/command", headers=AUTH, json={"command": "GO_LONG"})
     events = client.get("/api/audit?limit=200", headers=AUTH).json()["events"]

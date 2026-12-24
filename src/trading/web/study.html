@@ -2,10 +2,11 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark light">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
 <title>Keltner zones — every timeframe</title>
 <link rel="stylesheet" href="/styles.css">
+<link rel="stylesheet" href="/shell.css">
 <style>
   main { max-width: 1320px; }
   .study-top { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
@@ -20,7 +21,7 @@
   .sw { display: inline-block; width: 11px; height: 11px; border-radius: 2px; vertical-align: -1px; margin-right: 5px; }
   .host { position: relative; }
   .host svg { display: block; width: 100%; height: auto; user-select: none; }
-  .tip { position: absolute; pointer-events: none; background: #05070a; border: 1px solid var(--line); color: var(--text); font-size: 12.5px; padding: 8px 10px; border-radius: 6px; display: none; z-index: 2; }
+  .tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); color: var(--text); font-size: 12.5px; padding: 8px 10px; border-radius: 6px; display: none; z-index: 2; }
   .tip table { border-collapse: collapse; } .tip td { padding: 1px 6px; white-space: nowrap; }
   .snap-row { display: grid; grid-template-columns: 48px 420px 60px 46px 140px 1fr; align-items: center; gap: 12px; height: 34px; border-bottom: 1px solid var(--line); font-size: 13.5px; }
   .snap-row:last-child { border-bottom: 0; }
@@ -38,18 +39,27 @@
   .grids th.row { width: 100px; text-align: right; padding-right: 8px; }
   .grids td .ret { font-size: 14.5px; font-weight: 650; }
   .grids td .n { opacity: .75; }
-  .grids td.thin { background: repeating-linear-gradient(45deg, #1b2027, #1b2027 4px, #222831 4px, #222831 8px); color: var(--muted); }
+  .grids td.thin { background: repeating-linear-gradient(45deg, #f3f5f8, #f3f5f8 4px, #e6eaef 4px, #e6eaef 8px); color: var(--muted); }
   .grids h3 { margin: 0 0 6px; font-size: 14px; }
-  .scalebar { width: 220px; height: 12px; border-radius: 3px; background: linear-gradient(90deg,#b91c1c,#5a2a2a,#2a2f36,#1f5a3a,#16a34a); }
+  .scalebar { width: 220px; height: 12px; border-radius: 3px; background: linear-gradient(90deg,#ee8c86,#eef1f4,#7ac896); }
   .muted-note { color: var(--muted); font-size: 13px; }
   #token-box { display: none; }
+  .grids { overflow-x: auto; }
+  @media (max-width: 760px) {
+    .controls { gap: 12px; } .controls button { padding: 7px 11px; margin-bottom: 4px; }
+    .controls input[type=range] { width: 150px; }
+    .snap-row { grid-template-columns: 34px 1fr 26px; height: auto; padding: 8px 0; gap: 4px 10px; }
+    .snap-row > :nth-child(3), .snap-row > :nth-child(5) { display: none; }
+    .snap-row > :nth-child(6) { grid-column: 2 / 4; font-size: 12.5px; }
+    .grids td, .grids th { width: 74px; } .grids th.row { width: 76px; }
+    .tip td:nth-child(3), .tip td:nth-child(5) { display: none; }
+  }
 </style>
 </head>
 <body>
 <main>
   <div class="study-top">
     <h1>Keltner zones, every timeframe</h1>
-    <a href="/">← Dashboard</a>
     <span class="controls" style="margin:0">Symbol: <span id="symbols"></span></span>
     <span id="status" class="muted-note">loading…</span> <span id="updated" class="muted-note"></span>
   </div>
@@ -72,9 +82,9 @@
       <span><span class="sw" style="background:#8a929c"></span>At middle</span>
       <span><span class="sw" style="background:#f3a6a6"></span>Lower half</span>
       <span><span class="sw" style="background:#c62828"></span>Below lower</span>
-      <span>· bar under each row = direction: <b style="color:#4ade80">rising</b> · <b>flat</b> · <b style="color:#f87171">falling</b></span>
+      <span>· bar under each row = direction: <b style="color:var(--pos)">rising</b> · <b>flat</b> · <b style="color:var(--neg)">falling</b></span>
     </div>
-    <p class="muted-note">Each row shows its timeframe's <b>last finished bar</b>. Pick the chart's timeframe with the buttons (or click a row's name). The slider reaches back as far as that timeframe has data. Hover to read every timeframe at once, and click to pin a moment. A dark row means no stored bars for that timeframe at that time.</p>
+    <p class="muted-note">Each row shows its timeframe's <b>last finished bar</b>. Pick the chart's timeframe with the buttons (or click a row's name). The slider reaches back as far as that timeframe has data. Hover to read every timeframe at once, and click to pin a moment. A gray row means no stored bars for that timeframe at that time.</p>
     <div class="host" id="zones-host"><svg id="zones"></svg><div class="tip" id="tip"></div></div>
   </section>
 
@@ -96,6 +106,8 @@
   </section>
 </main>
 <script src="/live.js"></script>
+<script src="/zones.js"></script>
+<script src="/nav.js"></script>
 <script src="/study.js"></script>
 <script src="/study-heat.js"></script>
 <script src="/study-live.js"></script>

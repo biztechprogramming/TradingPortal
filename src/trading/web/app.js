@@ -2,18 +2,21 @@
 
 // --- token handling ---------------------------------------------------------
 // The token may arrive in the URL (convenient for a bookmark) or be typed once
-// and kept in sessionStorage. It is never written to localStorage.
+// and kept in localStorage, so this device still has it after the browser closes.
 
 function readToken() {
   const url = new URL(window.location.href);
   const fromUrl = url.searchParams.get('token');
   if (fromUrl) {
-    sessionStorage.setItem('api_token', fromUrl);
+    localStorage.setItem('api_token', fromUrl);
     url.searchParams.delete('token');
     window.history.replaceState({}, '', url.toString());
     return fromUrl;
   }
-  return sessionStorage.getItem('api_token') || '';
+  // A tab opened before the token was kept for good still has it here.
+  const old = sessionStorage.getItem('api_token');
+  if (old && !localStorage.getItem('api_token')) localStorage.setItem('api_token', old);
+  return localStorage.getItem('api_token') || '';
 }
 
 let TOKEN = readToken();
@@ -107,7 +110,7 @@ $('token-save').addEventListener('click', () => {
   const value = $('token-input').value.trim();
   if (!value) return;
   TOKEN = value;
-  sessionStorage.setItem('api_token', value);
+  localStorage.setItem('api_token', value);
   $('token-prompt').classList.add('hidden');
   startLive();
 });

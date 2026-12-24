@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Print the URL the running dashboard is actually serving, with the API token
-# embedded (?token=). The page moves the token into sessionStorage and strips
+# embedded (?token=). The page moves the token into localStorage and strips
 # it from the address bar.
 #
 # The port comes from the live process, not from .env, so a dashboard that is

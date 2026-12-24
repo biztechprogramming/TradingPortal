@@ -8,12 +8,15 @@ function readToken() {
   const url = new URL(window.location.href);
   const fromUrl = url.searchParams.get('token');
   if (fromUrl) {
-    sessionStorage.setItem('api_token', fromUrl);
+    localStorage.setItem('api_token', fromUrl);
     url.searchParams.delete('token');
     window.history.replaceState({}, '', url.toString());
     return fromUrl;
   }
-  return sessionStorage.getItem('api_token') || '';
+  // A tab opened before the token was kept for good still has it here.
+  const old = sessionStorage.getItem('api_token');
+  if (old && !localStorage.getItem('api_token')) localStorage.setItem('api_token', old);
+  return localStorage.getItem('api_token') || '';
 }
 let TOKEN = readToken();
 const $ = (id) => document.getElementById(id);
@@ -242,7 +245,7 @@ function renderSymbols() {
 }
 $('token-save').onclick = () => {
   TOKEN = $('token-input').value.trim();
-  sessionStorage.setItem('api_token', TOKEN);
+  localStorage.setItem('api_token', TOKEN);
   $('token-box').style.display = 'none';
   start();
 };

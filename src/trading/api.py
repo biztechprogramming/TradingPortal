@@ -159,7 +159,9 @@ class LadderOrderRequest(BaseModel):
 #: lets the open dashboard notice that and reload itself.
 def _asset_version() -> str:
     digest = hashlib.sha256()
-    for name in sorted(("index.html", "app.js", "live.js", "stops.js", "styles.css")):
+    for name in sorted((
+            "index.html", "app.js", "home.js", "live.js", "nav.js", "stops.js",
+            "zones.js", "shell.css", "styles.css")):
         digest.update(name.encode())
         try:
             # Hashed by content, not mtime: a touch, a git checkout or an
@@ -283,6 +285,9 @@ def create_app(
     @app.get("/study.js", include_in_schema=False)
     @app.get("/live.js", include_in_schema=False)
     @app.get("/stops.js", include_in_schema=False)
+    @app.get("/nav.js", include_in_schema=False)
+    @app.get("/home.js", include_in_schema=False)
+    @app.get("/zones.js", include_in_schema=False)
     @app.get("/study-live.js", include_in_schema=False)
     @app.get("/study-heat.js", include_in_schema=False)
     def study_js(request: Request) -> Any:
@@ -296,11 +301,12 @@ def create_app(
         )
 
     @app.get("/styles.css", include_in_schema=False)
-    def styles() -> Any:
+    @app.get("/shell.css", include_in_schema=False)
+    def styles(request: Request) -> Any:
         from fastapi.responses import Response
 
         return Response(
-            (WEB_DIR / "styles.css").read_text(encoding="utf-8"),
+            (WEB_DIR / request.url.path.lstrip("/")).read_text(encoding="utf-8"),
             media_type="text/css",
             headers=NO_STORE,
         )

@@ -82,7 +82,7 @@
   function color(v, max) {
     const t = Math.max(-1, Math.min(1, v / max));
     const mix = (a, b, k) => a.map((x, i) => Math.round(x + (b[i] - x) * k));
-    const c = t >= 0 ? mix([42, 47, 54], [22, 163, 74], t) : mix([42, 47, 54], [185, 28, 28], -t);
+    const c = t >= 0 ? mix([238, 241, 244], [122, 200, 150], t) : mix([238, 241, 244], [238, 140, 134], -t);
     return `rgb(${c})`;
   }
 

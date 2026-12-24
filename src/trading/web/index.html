@@ -2,10 +2,11 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark light">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
 <title>QQQ / PSQ Switch</title>
 <link rel="stylesheet" href="/styles.css">
+<link rel="stylesheet" href="/shell.css">
 </head>
 <body>
 
@@ -15,6 +16,15 @@
 </div>
 
 <main>
+  <section id="alerts"></section>
+
+  <header data-page="home" hidden>
+    <h1 id="home-state" class="home-state">Loading…</h1>
+    <p id="home-sub" class="home-sub"></p>
+  </header>
+  <h1 id="page-title" class="page-title" hidden></h1>
+
+  <div data-page="home trading" hidden>
   <section class="actions">
     <button id="btn-long" class="action action-long" data-command="GO_LONG">
       <span class="action-title">GO LONG</span>
@@ -29,7 +39,13 @@
       <span class="action-sub">CASH</span>
     </button>
   </section>
+  </div>
 
+  <div data-page="home" hidden>
+    <div id="tiles" class="tiles"></div>
+  </div>
+
+  <div data-page="trading" hidden>
   <section class="cancel-row">
     <button id="btn-change-orders" class="small" type="button" disabled>
       Change working orders
@@ -38,6 +54,20 @@
       Cancel working orders
     </button>
     <span id="cancel-orders-note" class="muted">no working orders</span>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>Price ladder</h2>
+      <span class="muted" id="ladder-note"></span>
+    </div>
+    <p class="chart-caption">
+      Type a price (or nudge it with − / + or the arrow keys) and press Buy,
+      or click a rung. Rungs listed are below the ask and wait for the price
+      to come down; <strong>Buy now</strong> buys at the ask. Every order asks
+      for confirmation first.
+    </p>
+    <div id="ladder" class="ladder-grid"><div class="muted">loading…</div></div>
   </section>
 
   <section class="panel stops-panel">
@@ -74,60 +104,12 @@
     </div>
     <p id="fund-note" class="sub-note"></p>
   </section>
+  </div>
 
-  <section class="spread-control">
-    <div class="spread-title">
-      <strong>Max spread</strong>
-      <button id="spread-reset" class="small" type="button">Defaults</button>
-    </div>
-    <div class="spread-row">
-      <label for="spread-long" id="spread-long-label">QQQ</label>
-      <input id="spread-long" type="range" min="1" max="50" step="1" value="10">
-      <span id="spread-long-out" class="spread-readout">10¢</span>
-    </div>
-    <div class="spread-row">
-      <label for="spread-short" id="spread-short-label">PSQ</label>
-      <input id="spread-short" type="range" min="1" max="10" step="1" value="3">
-      <span id="spread-short-out" class="spread-readout">3¢</span>
-    </div>
-  </section>
-
-  <section id="alerts"></section>
-
-  <section class="panel">
-    <h2>Logins</h2>
-    <div id="logins" class="logins"><div class="muted">loading…</div></div>
-    <div id="login-flow" class="login-flow hidden">
-      <div id="login-flow-msg"></div>
-      <div id="login-paste" class="login-paste hidden">
-        <p class="muted">
-          If the Schwab tab ends on an error page instead of “Authorized”, copy
-          its full address and paste it here within 30 seconds.
-        </p>
-        <input id="login-paste-input" type="text" autocomplete="off"
-               placeholder="https://127.0.0.1:8182/?code=…">
-        <button id="login-paste-btn" class="small">Submit</button>
-      </div>
-    </div>
-  </section>
-
+  <div data-page="charts" hidden>
   <section class="panel">
     <div class="panel-head">
-      <h2>Price ladder</h2>
-      <span class="muted" id="ladder-note"></span>
-    </div>
-    <p class="chart-caption">
-      Type a price (or nudge it with − / + or the arrow keys) and press Buy,
-      or click a rung. Rungs listed are below the ask and wait for the price
-      to come down; <strong>Buy now</strong> buys at the ask. Every order asks
-      for confirmation first.
-    </p>
-    <div id="ladder" class="ladder-grid"><div class="muted">loading…</div></div>
-  </section>
-
-  <section class="panel">
-    <div class="panel-head">
-      <h2>Candles <a class="study-link" href="/study">Keltner zones, every timeframe →</a></h2>
+      <h2>Candles</h2>
       <div class="range-picker" id="range-picker"></div>
     </div>
     <p class="chart-caption">
@@ -138,19 +120,25 @@
     </p>
     <div id="candles" class="candles-host"><div class="muted">loading…</div></div>
   </section>
+  </div>
 
+  <div data-page="accounts" hidden>
+  <section id="brokers" class="broker-grid"></section>
+  </div>
+
+  <div data-page="holdings" hidden>
   <section class="panel">
     <h2>Combined</h2>
     <div id="combined" class="summary-wrap"><div class="muted">loading…</div></div>
   </section>
 
-  <section id="brokers" class="broker-grid"></section>
-
   <section class="panel">
     <h2>All holdings</h2>
-    <div id="holdings"><div class="muted">loading…</div></div>
+    <div id="holdings" class="scroll-x"><div class="muted">loading…</div></div>
   </section>
+  </div>
 
+  <div data-page="performance" hidden>
   <section class="panel">
     <div class="panel-head">
       <h2>Performance</h2>
@@ -167,7 +155,9 @@
     <div id="returns"><div class="muted">loading…</div></div>
     <div id="perf-notes"></div>
   </section>
+  </div>
 
+  <div data-page="activity" hidden>
   <section class="panel">
     <div class="panel-head">
       <h2>Activity</h2>
@@ -175,6 +165,45 @@
     </div>
     <div id="events" class="events"><div class="muted">loading…</div></div>
   </section>
+  </div>
+
+  <div data-page="logins" hidden>
+  <section class="panel">
+    <h2>Logins</h2>
+    <div id="logins" class="logins"><div class="muted">loading…</div></div>
+    <div id="login-flow" class="login-flow hidden">
+      <div id="login-flow-msg"></div>
+      <div id="login-paste" class="login-paste hidden">
+        <p class="muted">
+          If the Schwab tab ends on an error page instead of “Authorized”, copy
+          its full address and paste it here within 30 seconds.
+        </p>
+        <input id="login-paste-input" type="text" autocomplete="off"
+               placeholder="https://127.0.0.1:8182/?code=…">
+        <button id="login-paste-btn" class="small">Submit</button>
+      </div>
+    </div>
+  </section>
+  </div>
+
+  <div data-page="settings" hidden>
+  <section class="spread-control">
+    <div class="spread-title">
+      <strong>Max spread</strong>
+      <button id="spread-reset" class="small" type="button">Defaults</button>
+    </div>
+    <div class="spread-row">
+      <label for="spread-long" id="spread-long-label">QQQ</label>
+      <input id="spread-long" type="range" min="1" max="50" step="1" value="10">
+      <span id="spread-long-out" class="spread-readout">10¢</span>
+    </div>
+    <div class="spread-row">
+      <label for="spread-short" id="spread-short-label">PSQ</label>
+      <input id="spread-short" type="range" min="1" max="10" step="1" value="3">
+      <span id="spread-short-out" class="spread-readout">3¢</span>
+    </div>
+  </section>
+  </div>
 </main>
 
 <div id="modal" class="modal hidden">
@@ -200,7 +229,10 @@
 </div>
 
 <script src="/live.js"></script>
+<script src="/zones.js"></script>
+<script src="/nav.js"></script>
 <script src="/app.js"></script>
 <script src="/stops.js"></script>
+<script src="/home.js"></script>
 </body>
 </html>

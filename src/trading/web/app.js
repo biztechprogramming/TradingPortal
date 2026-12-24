@@ -142,6 +142,12 @@ function setAlerts(items) {
   if (ackBtn) ackBtn.addEventListener('click', acknowledge);
 }
 
+/** The outcome of an order: brought into view, since it may be up the page. */
+function setResult(alert) {
+  setAlerts([alert]);
+  $('alerts').scrollIntoView({ block: 'center' });
+}
+
 async function acknowledge() {
   // The dashboard's own dialog, not confirm(): a browser that suppresses
   // pop-ups answers confirm() with "Cancel" and the click silently does nothing.
@@ -202,13 +208,13 @@ function renderCombined(c) {
       : '';
     return `<tr class="${total ? 'summary-total' : ''}">
       <th>${label}</th>
-      <td>${r.exposure ? `<span class="pill pill-${r.exposure}">${r.exposure}</span>` : ''}</td>
-      <td class="num">${shares}</td>
-      <td class="num">${fmtMoney(r.cash_available)}</td>
-      <td class="num">${fmtMoney(r.positions_market_value)}</td>
-      <td class="num">${fmtMoney(r.account_value)}</td>
-      <td class="num">${fmtNum(r.open_orders)}</td>
-      <td class="num">${r.connected} / ${r.accounts}</td></tr>`;
+      <td data-label="Exposure">${r.exposure ? `<span class="pill pill-${r.exposure}">${r.exposure}</span>` : ''}</td>
+      <td data-label="Shares" class="num">${shares}</td>
+      <td data-label="Cash available" class="num">${fmtMoney(r.cash_available)}</td>
+      <td data-label="Positions value" class="num">${fmtMoney(r.positions_market_value)}</td>
+      <td data-label="Account value" class="num">${fmtMoney(r.account_value)}</td>
+      <td data-label="Open orders" class="num">${fmtNum(r.open_orders)}</td>
+      <td data-label="Accounts up" class="num">${r.connected} / ${r.accounts}</td></tr>`;
   };
   $('combined').innerHTML = `<table class="summary-table">
     <thead><tr><th></th><th>Exposure</th><th class="num">Shares</th>
@@ -820,22 +826,22 @@ function reportLadderResult(symbol, price, tick, res) {
       return `${esc(r.broker)}: ${verb} ${fmtNum(r.quantity)} ${esc(symbol)}
         @ ${fmtPrice(r.limit_price, tick)}${warn}`;
     }).join('<br>');
-    setAlerts([{
+    setResult({
       level: b.status === 'OK' ? 'ok' : 'error',
       html: `<strong>${esc(symbol)} @ ${fmtPrice(price, tick)}
         ${b.status === 'OK' ? 'done' : 'PARTIAL — accounts differ'}.</strong>
         <br>${lines}`,
-    }]);
+    });
     return;
   }
   const detail = b.detail
     || (b.results || []).flatMap((r) => r.errors || []).map(esc).join('<br>')
     || JSON.stringify(b).slice(0, 400);
-  setAlerts([{
+  setResult({
     level: 'error',
     html: `<strong>${esc(symbol)} @ ${fmtPrice(price, tick)} — ${
       esc(b.status || res.status)}</strong><br>${detail}`,
-  }]);
+  });
 }
 
 // --- candles ----------------------------------------------------------------
@@ -1044,15 +1050,22 @@ function onCandles(sym, body) {
 }
 
 // The charts' feeds arrive together, so they share one drawing. Nothing is
-// drawn on a hidden tab, or under the pointer, where it would blank the
+// drawn while another page is showing, or under the pointer, where it would blank the
 // crosshair; the next change draws it.
 let candlesDue = false;
+const onPage = (id) => document.body.dataset.page === id;
+// A finger leaves its "hover" behind after a tap, which would freeze the chart,
+// so on a touch screen the crosshair only holds it for a few seconds.
+const HAS_MOUSE = window.matchMedia('(hover: hover)').matches;
+let crosshairAt = 0;
+const pointerOnChart = () => document.querySelector('.candle-hit:hover')
+  && (HAS_MOUSE || Date.now() - crosshairAt < 5000);
 function drawCandlesSoon() {
-  if (candlesDue) return;
+  if (candlesDue || !onPage('charts')) return;
   candlesDue = true;
   requestAnimationFrame(() => {
     candlesDue = false;
-    if (!document.querySelector('.candle-hit:hover')) renderCandles();
+    if (!pointerOnChart()) renderCandles();
   });
 }
 
@@ -1152,6 +1165,7 @@ function keepPageScroll(fn) {
 }
 
 function renderCandles() {
+  if (!onPage('charts')) return;
   const symbols = candleSymbols();
   const host = $('candles');
   const charts = symbols.map((sym) => {
@@ -1227,7 +1241,9 @@ function candleChart(symbol, data) {
   // A taller viewBox when expanded: the SVG stretches to its container, so
   // more height here buys real vertical resolution rather than a scale-up.
   const isOpen = expandedSymbol === symbol;
-  const W = 1000, H = isOpen ? 560 : 300;
+  // As wide as the page, so the price labels are not squeezed on a phone.
+  const W = isOpen ? window.innerWidth - 40 : $('candles').clientWidth || 1000;
+  const H = isOpen ? 560 : 300;
   const M = { top: 10, right: 58, bottom: 22, left: 8 };
   const plotW = W - M.left - M.right;
   const plotH = H - M.top - M.bottom;
@@ -1371,7 +1387,7 @@ function attachCandleCrosshair(symbol) {
   const bars = all.slice(from);
   if (!bars.length) return;
   const bands = showKeltner ? chartBands(symbol, all, from) : [];
-  const W = 1000, M = { left: 8, right: 58 };   // must match candleChart
+  const W = svg.viewBox.baseVal.width, M = { left: 8, right: 58 };   // must match candleChart
   const plotW = W - M.left - M.right;
   const slot = plotW / bars.length;
 
@@ -1379,6 +1395,7 @@ function attachCandleCrosshair(symbol) {
     line.style.display = 'none'; tip.style.display = 'none';
   });
   hit.addEventListener('mousemove', (event) => {
+    crosshairAt = Date.now();
     const box = svg.getBoundingClientRect();
     const svgX = (event.clientX - box.left) * (W / box.width);
     const i = Math.max(0, Math.min(bars.length - 1,
@@ -1407,10 +1424,10 @@ function attachCandleCrosshair(symbol) {
 }
 
 // --- performance -------------------------------------------------------------
-// Series colours are the validated categorical slots 1-3 stepped for this dark
+// Series colors are the validated categorical slots 1-3 stepped for this light
 // surface. They passed the lightness/chroma/CVD/normal-vision/contrast checks
 // on the all-pairs list; swapping them by eye would break that.
-const SERIES_COLORS = ['#3987e5', '#d95926', '#199e70'];
+const SERIES_COLORS = ['#2a78d6', '#c8501f', '#178a62'];
 const KIND_NAMES = { etf: 'QQQ/PSQ accounts', funds: 'Mutual-fund accounts' };
 const WINDOW_LABELS = ['1M', '3M', '6M', '9M', '1Y'];
 
@@ -1538,8 +1555,8 @@ function renderChart(perf) {
   const pad = Math.max((hi - lo) * 0.12, 0.5);
   lo -= pad; hi += pad;
 
-  const W = 800, H = 240;
-  const M = { top: 12, right: 62, bottom: 26, left: 46 };
+  const W = host.clientWidth || 800, H = 240;
+  const M = { top: 12, right: 70, bottom: 26, left: 46 };
   const plotW = W - M.left - M.right;
   const plotH = H - M.top - M.bottom;
   const px = (x) => M.left + (dates.length > 1 ? (x / (dates.length - 1)) * plotW : plotW / 2);
@@ -1649,6 +1666,23 @@ function attachCrosshair(host, ctx) {
     tip.style.top = '8px';
   });
 }
+
+// --- pages --------------------------------------------------------------------
+// Charts are measured when drawn, so they are drawn when their page opens (nav.js)
+// and again when the window's width changes.
+
+function drawPage() {
+  const perf = Live.last('performance');
+  if (onPage('performance') && perf) renderChart(perf);
+  renderCandles();
+}
+document.addEventListener('pagechange', () => { expandedSymbol = null; drawPage(); });
+let drawnWidth = window.innerWidth;
+window.addEventListener('resize', () => {
+  if (window.innerWidth === drawnWidth) return;   // a phone's address bar only changes the height
+  drawnWidth = window.innerWidth;
+  drawPage();
+});
 
 // --- logins -----------------------------------------------------------------
 // Schwab tokens die every 7 days and the IBKR gateway session can drop, so
@@ -1906,7 +1940,7 @@ function onStatus(s) {
   if (!s.combined?.exposures_agree) {
     alerts.push({
       level: 'warn',
-      html: '<strong>Exposure differs between brokers.</strong> Check each account below.',
+      html: '<strong>Exposure differs between brokers.</strong> Check each account on the <a href="#accounts">Accounts page</a>.',
     });
   }
   for (const [name, b] of red) {
@@ -2141,6 +2175,7 @@ function askConfirm(title, body) {
     $('modal-title').textContent = title;
     $('modal-body').innerHTML = body;
     $('modal').classList.remove('hidden');
+    $('modal').querySelector('.modal-box').scrollTop = 0;
     const close = (value) => {
       $('modal').classList.add('hidden');
       $('modal-confirm').onclick = null;
@@ -2408,8 +2443,9 @@ function pickPrices(title, intro, legs, { allowAuto = false, start = {}, offerCh
     $('modal-cancel').onclick = () => close(null);
     redraw();
     const first = $('modal-body').querySelector('.pick-input');
-    first?.focus();
-    first?.select();
+    // On a phone, focusing it would open the keyboard over the prices.
+    if (HAS_MOUSE) { first?.focus({ preventScroll: true }); first?.select(); }
+    if (box) box.scrollTop = 0;   // the title, so it is plain which order this is
   });
 }
 
@@ -2467,7 +2503,7 @@ function runningAlert(status) {
       + (orders.length
         ? `Live at the broker now:<br>${orders.join('<br>')}`
         : 'No order showing at the broker yet (the accounts refresh every 10s).')
-      + (orders.length ? '<br>Change or cancel any of them from its account card below.' : ''),
+      + (orders.length ? '<br>Change or cancel any of them from its card on the <a href="#accounts">Accounts page</a>.' : ''),
   };
 }
 
@@ -2568,24 +2604,24 @@ function reportResult(command, res) {
         (r.warnings || []).filter((w) => /working at|placed|left pending|proceeds|already/.test(w))
           .map((w) => ` · ${esc(w)}`).join(''))
       .join('<br>');
-    setAlerts([{ level: 'ok', html: `<strong>${command} complete.</strong><br>${lines}` }]);
+    setResult({ level: 'ok', html: `<strong>${command} complete.</strong><br>${lines}` });
     return;
   }
   if (b.status === 'PARTIAL') {
     const lines = (b.results || [])
       .map((r) => `${r.broker}: ${r.ok ? 'OK' : 'FAILED — ' + (r.errors || []).map(esc).join('; ')}`)
       .join('<br>');
-    setAlerts([{
+    setResult({
       level: 'error',
       html: `<strong>${command} PARTIALLY completed — the brokers are not in the `
         + `same state.</strong><br>${lines}`,
-    }]);
+    });
     return;
   }
   const detail = b.detail
     || (b.results || []).flatMap((r) => r.errors || []).map(esc).join('<br>')
     || JSON.stringify(b).slice(0, 400);
-  setAlerts([{ level: 'error', html: `<strong>${command} — ${esc(b.status || res.status)}</strong><br>${detail}` }]);
+  setResult({ level: 'error', html: `<strong>${command} — ${esc(b.status || res.status)}</strong><br>${detail}` });
 }
 
 for (const id of COMMAND_BUTTONS) {

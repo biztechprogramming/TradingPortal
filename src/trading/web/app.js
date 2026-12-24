@@ -24,7 +24,7 @@ let busy = false;
 let longSymbol = 'QQQ';
 let shortSymbol = 'PSQ';
 // Mutual-fund-only (PCRA) accounts trade this pair instead, at the closing NAV.
-let fundLongSymbol = 'IVNQX';
+let fundLongSymbol = 'OTPIX';
 let fundShortSymbol = 'SOPIX';
 let assetVersion = null;
 
@@ -193,8 +193,12 @@ function renderCombined(c) {
   const g = c.groups || {};
   const row = (label, r, total = false) => {
     if (!r) return '';
+    // The pair, then anything else the accounts hold.
+    const others = Object.entries(r.holdings || {})
+      .filter(([sym, n]) => n && sym !== r.long_symbol && sym !== r.short_symbol)
+      .map(([sym, n]) => ` · ${fmtNum(n, n % 1 ? 3 : 0)} ${esc(sym)}`).join('');
     const shares = r.long_symbol
-      ? `${fmtNum(r.long_shares, r.long_shares % 1 ? 3 : 0)} ${esc(r.long_symbol)} · ${fmtNum(r.short_shares, r.short_shares % 1 ? 3 : 0)} ${esc(r.short_symbol)}`
+      ? `${fmtNum(r.long_shares, r.long_shares % 1 ? 3 : 0)} ${esc(r.long_symbol)} · ${fmtNum(r.short_shares, r.short_shares % 1 ? 3 : 0)} ${esc(r.short_symbol)}${others}`
       : '';
     return `<tr class="${total ? 'summary-total' : ''}">
       <th>${label}</th>
@@ -248,7 +252,11 @@ function renderBrokers(status) {
       // is history -- what most recently filled -- and is shown beside it so
       // the two are never confused for one another.
       const fills = lastFills[name] || {};
-      const positionRows = (b.fund_only ? [fundLongSymbol, fundShortSymbol] : symbols).map((sym) => {
+      // The traded pair always, then every other symbol the broker reports.
+      const unrecognized = b.unrecognized_funds || [];
+      const pair = b.fund_only ? [fundLongSymbol, fundShortSymbol] : symbols;
+      const shown = [...new Set([...pair, ...(b.positions || []).map((p) => p.symbol)])];
+      const positionRows = shown.map((sym) => {
         const held = qty(b, sym);
         const last = fills[sym];
         const tick = window.__lastLadder?.symbols?.[sym]?.tick;
@@ -264,8 +272,9 @@ function renderBrokers(status) {
                when ? ` · ${when}` : ''}</span>`
           : '<span class="muted">—</span>';
         return `<tr>
-          <td>${esc(sym)}</td>
-          <td class="num">${fmtNum(held)}</td>
+          <td>${esc(sym)}${unrecognized.includes(sym)
+            ? ' <span class="pill pill-warn" title="Not set up as a long or short fund">unrecognized</span>' : ''}</td>
+          <td class="num">${fmtNum(held, held % 1 ? 3 : 0)}</td>
           <td class="num">${lastCell}</td>
         </tr>`;
       }).join('');
@@ -423,7 +432,7 @@ function renderHoldings(data) {
       rows.push(`<tr>
         <td>${esc(name)}</td>
         <td>${esc(p.symbol)}</td>
-        <td>${fmtNum(p.quantity, 0)}</td>
+        <td>${fmtNum(p.quantity, p.quantity % 1 ? 3 : 0)}</td>
         <td>${fmtMoney(p.average_price)}</td>
         <td>${fmtMoney(p.market_value)}</td>
       </tr>`);

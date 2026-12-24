@@ -235,8 +235,9 @@ bar can only say *which hour* a high happened in, which is not a time.
 | `SESSION_REFRESH_SECONDS` | 45 | Floor between fine-series refreshes |
 | `QUOTE_DISPLAY_TTL_SECONDS` | 5 | Dashboard quote memo. Order pricing never uses it |
 | `REFERENCE_SYMBOLS` | NDX,NQ | Charted but **never** tradable — see below |
-| `FUND_LONG_SYMBOL` | IVNQX | Fund bought by FUND LONG in mutual-fund-only accounts |
+| `FUND_LONG_SYMBOL` | OTPIX | Fund bought by FUND LONG in mutual-fund-only accounts |
 | `FUND_SHORT_SYMBOL` | SOPIX | Fund bought by FUND SHORT in mutual-fund-only accounts |
+| `FUND_LONG_ALSO` | IVNQX | Other funds that count as long when held; sold by FUND SHORT/FLAT, never bought |
 | `FUND_ORDER_CUTOFF` | 16:00 | Eastern time the fund plan warns is past the day's cutoff |
 | `FUND_MIN_ORDER_DOLLARS` | 100 | Smallest fund purchase the plan suggests |
 
@@ -250,6 +251,11 @@ orders to enter by hand on schwab.com. A buy is for the cash available less
 fund's next closing NAV. Sale proceeds arrive after the NAV, so a side switch
 buys with the cash already there; press the button again the next trading day
 to see the buy for the proceeds.
+
+Account cards list every symbol the broker reports. A fund that is none of
+the symbols above is marked "unrecognized" and the account shows UNKNOWN, as
+the ticker alone does not say which way the fund goes. Add a long one to
+`FUND_LONG_ALSO`. Money market funds (five letters ending in XX) are cash.
 
 `REFERENCE_SYMBOLS` is a comma-separated list charted alongside the traded
 pair, because QQQ and PSQ both track the Nasdaq-100 and the underlying is what

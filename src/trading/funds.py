@@ -1,7 +1,7 @@
 """FUND LONG / FUND SHORT / FUND FLAT for mutual-fund-only accounts.
 
 PCRA retirement accounts cannot hold ETFs, so they trade a mutual-fund pair
-instead (by default IVNQX long, SOPIX short). Schwab's Trader API cannot
+instead (by default OTPIX long, SOPIX short). Schwab's Trader API cannot
 place mutual fund orders (it accepts only EQUITY and OPTION instruments,
 and a fund sent as EQUITY fails with a server error), so these buttons
 place nothing. They read each fund account and work out the orders to
@@ -24,11 +24,40 @@ from zoneinfo import ZoneInfo
 
 from .brokers.base import Broker
 from .config import Settings
+from .models import Exposure, Position
 
 log = logging.getLogger(__name__)
 
 SIDES = ("long", "short", "flat")
 EASTERN = ZoneInfo("America/New_York")
+
+
+def is_cash_sweep(symbol: str) -> bool:
+    """Money market funds (SWGXX and the like) are cash: five letters, XX."""
+    return len(symbol) == 5 and symbol.upper().endswith("XX")
+
+
+def unrecognized_funds(positions: list[Position], settings: Settings) -> list[str]:
+    """Holdings that are neither cash nor a fund known to be long or short."""
+    known = {*settings.fund_longs, settings.fund_short_symbol}
+    return sorted({p.symbol.upper() for p in positions
+                   if p.quantity and p.symbol.upper() not in known
+                   and not is_cash_sweep(p.symbol)})
+
+
+def fund_exposure(positions: list[Position], settings: Settings) -> Exposure:
+    """A fund account's stance; UNKNOWN when it holds an unrecognized fund,
+    since a ticker alone does not say which way the fund goes."""
+    if unrecognized_funds(positions, settings):
+        return Exposure.UNKNOWN
+    held = {p.symbol.upper() for p in positions if p.quantity > 0}
+    is_long = bool(held & set(settings.fund_longs))
+    is_short = settings.fund_short_symbol in held
+    if is_long and is_short:
+        return Exposure.MIXED
+    if is_long:
+        return Exposure.LONG
+    return Exposure.SHORT if is_short else Exposure.FLAT
 
 
 class FundPlanner:
@@ -42,7 +71,8 @@ class FundPlanner:
             raise ValueError(f"side must be one of {SIDES}, not {side!r}")
         long_sym, short_sym = self.settings.fund_symbols
         target = {"long": long_sym, "short": short_sym}.get(side)
-        exits = [s for s in (long_sym, short_sym) if s != target]
+        exits = [*(self.settings.fund_longs if side != "long" else ()),
+                 *((short_sym,) if side != "short" else ())]
 
         navs = self._navs(brokers)
         with ThreadPoolExecutor(max_workers=max(1, len(brokers))) as pool:
@@ -79,17 +109,19 @@ class FundPlanner:
     def _account(self, name: str, broker: Broker, target: str | None,
                  exits: list[str], navs: dict[str, float | None]) -> dict[str, Any]:
         entry: dict[str, Any] = {"broker": name, "steps": [], "notes": []}
+        short_sym = self.settings.fund_short_symbol
         try:
             if not broker.connected:
                 broker.connect()
             positions = broker.get_positions()
             cash = broker.get_available_cash().cash_available
-            pending = broker.get_open_orders_for(set(self.settings.fund_symbols))
+            pending = broker.get_open_orders_for(
+                {*self.settings.fund_longs, short_sym}
+                | {p.symbol.upper() for p in positions})
         except Exception as exc:
             entry["error"] = f"{type(exc).__name__}: {exc}"
             return entry
 
-        funds = {s.upper() for s in self.settings.fund_symbols}
         held = {p.symbol.upper(): p for p in positions if p.quantity > 0}
         entry["cash"] = cash
         entry["holdings"] = [
@@ -103,6 +135,12 @@ class FundPlanner:
                 "Fund orders are already pending here; check them before "
                 "entering more.")
 
+        unknown = unrecognized_funds(positions, self.settings)
+        if unknown:
+            entry["notes"].append(
+                f"Holds {', '.join(unknown)}, which is not set up as a long or "
+                "short fund, so no order is shown for it. Check it yourself.")
+
         proceeds = 0.0
         for sym in exits:
             pos = held.get(sym)
@@ -115,7 +153,7 @@ class FundPlanner:
                 "dollars": round(value, 2), "how": "All shares"})
 
         if target is None:
-            if not entry["steps"]:
+            if not entry["steps"] and not unknown:
                 entry["notes"].append("Already flat in funds; nothing to sell.")
             return entry
 
@@ -140,10 +178,13 @@ class FundPlanner:
                 f"The sale proceeds (about ${proceeds:,.0f}) arrive after "
                 f"tonight's NAV; press this button again then to see the "
                 f"{target} buy for them.")
-        others = [p for s, p in held.items() if s not in funds]
+        others = [p for s, p in held.items()
+                  if s != target and s not in exits and s not in unknown]
         if others:
             entry["notes"].append(
                 "Also held: " + ", ".join(
                     f"{p.symbol} ${p.market_value:,.2f}" for p in others)
-                + ". If that is the cash sweep, Schwab may need it sold first.")
+                + "."
+                + (" Schwab may need the cash sweep sold first."
+                   if any(is_cash_sweep(p.symbol) for p in others) else ""))
         return entry

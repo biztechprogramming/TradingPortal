@@ -73,7 +73,13 @@ from .state import StateStore
 from .strategy import Strategy
 from .fund_accounts import FundAccountStore
 from .flows import apply_flows, from_first_funded
-from .funds import EASTERN, FundPlanner
+from .funds import (
+    EASTERN,
+    FundPlanner,
+    fund_exposure,
+    is_cash_sweep,
+    unrecognized_funds,
+)
 from .execution import ExecutionEngine, SharedQuotes
 from .validation import market_status
 
@@ -306,10 +312,9 @@ class TradingService:
             snapshot.balances = _less_unreserved_buys(
                 snapshot.balances, snapshot.open_orders,
                 shares_too=not broker.reserves_cash_for_buys)
-            snapshot.exposure = exposure_from_positions(
-                snapshot.positions,
-                *(self.settings.fund_symbols if fund_only else self.settings.symbols),
-            )
+            snapshot.exposure = (
+                fund_exposure(snapshot.positions, self.settings) if fund_only
+                else exposure_from_positions(snapshot.positions, *self.settings.symbols))
             for symbol in () if fund_only else self.settings.symbols:
                 quote, quote_error = self.display_quote(broker, symbol)
                 if quote is not None:
@@ -432,6 +437,9 @@ class TradingService:
         for name, entry in brokers.items():
             entry["health"] = health.get(name)
             entry["fund_only"] = name in fund_only
+            entry["unrecognized_funds"] = (
+                unrecognized_funds(snapshots[name].positions, self.settings)
+                if name in fund_only else [])
         return {
             "mode": self.settings.mode.value,
             "live": self.settings.is_live,
@@ -462,7 +470,7 @@ class TradingService:
         fund_only = self.fund_accounts.names()
         groups = {
             "etf": _Group(long_sym, short_sym),
-            "funds": _Group(fund_long, fund_short),
+            "funds": _Group(fund_long, fund_short, funds=True),
         }
         for name, snapshot in snapshots.items():
             groups["funds" if name in fund_only else "etf"].add(snapshot)
@@ -1721,19 +1729,26 @@ class TradingService:
 class _Group:
     """Running totals for one set of accounts on the summary."""
 
-    def __init__(self, long_sym: str = "", short_sym: str = "") -> None:
+    def __init__(self, long_sym: str = "", short_sym: str = "",
+                 funds: bool = False) -> None:
+        self.funds = funds
+        #: Shares by symbol of everything counted as a position.
+        self.holdings: dict[str, float] = {}
         self.long_sym, self.short_sym = long_sym, short_sym
         self.long = self.short = self.cash = self.positions = self.value = 0.0
         self.orders = self.accounts = self.connected = 0
         self.exposures: set[Exposure] = set()
 
     def add(self, snapshot: BrokerSnapshot) -> None:
-        """Positions are the traded pair only; anything else held (such as
-        the SWGXX cash sweep) is cash. Account value is the broker's own."""
+        """Positions are the traded pair, or in a fund account every fund
+        held; the SWGXX cash sweep is cash. Account value is the broker's own."""
         self.accounts += 1
         traded = {self.long_sym.upper(), self.short_sym.upper()}
-        self.positions += sum(p.market_value for p in snapshot.positions
-                              if p.symbol.upper() in traded)
+        for p in snapshot.positions:
+            sym = p.symbol.upper()
+            if sym in traded or (self.funds and not is_cash_sweep(sym)):
+                self.positions += p.market_value
+                self.holdings[sym] = self.holdings.get(sym, 0.0) + p.quantity
         b = snapshot.balances
         if b is not None:
             self.cash += b.cash_available
@@ -1748,6 +1763,8 @@ class _Group:
 
     def exposure(self) -> Exposure:
         if not self.exposures:
+            return Exposure.UNKNOWN
+        if Exposure.UNKNOWN in self.exposures:
             return Exposure.UNKNOWN
         if len(self.exposures) == 1:
             return next(iter(self.exposures))
@@ -1773,6 +1790,7 @@ class _Group:
             "short_symbol": self.short_sym,
             "long_shares": self.long,
             "short_shares": self.short,
+            "holdings": self.holdings,
             "exposure": self.exposure().value if self.long_sym else None,
             "cash_available": round(self.cash, 2),
             "positions_market_value": round(self.positions, 2),

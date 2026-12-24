@@ -137,8 +137,11 @@ class Settings:
     #: Mutual funds for accounts that can hold nothing else (PCRA retirement
     #: accounts). They trade once a day at the closing NAV, so they have their
     #: own buttons and never take QQQ/PSQ orders.
-    fund_long_symbol: str = "IVNQX"
+    fund_long_symbol: str = "OTPIX"
     fund_short_symbol: str = "SOPIX"
+    #: Other funds that count as long when an account holds one. FUND LONG
+    #: never buys these; FUND SHORT and FUND FLAT sell them.
+    fund_long_also: tuple[str, ...] = ("IVNQX",)
     #: Fund orders are refused after this Eastern time (HH:MM): later ones
     #: would sit queued overnight for the next day's NAV.
     fund_order_cutoff: str = "16:00"
@@ -335,6 +338,11 @@ class Settings:
         return (self.fund_long_symbol, self.fund_short_symbol)
 
     @property
+    def fund_longs(self) -> tuple[str, ...]:
+        """Every fund that counts as long, the one FUND LONG buys first."""
+        return tuple(dict.fromkeys((self.fund_long_symbol, *self.fund_long_also)))
+
+    @property
     def chart_symbols(self) -> tuple[str, ...]:
         """Everything the dashboard charts: the tradable pair plus references."""
         return self.symbols + tuple(
@@ -452,6 +460,7 @@ class Settings:
             "chart_symbols": list(self.chart_symbols),
             "fund_long_symbol": self.fund_long_symbol,
             "fund_short_symbol": self.fund_short_symbol,
+            "fund_long_also": list(self.fund_long_also),
             "fund_order_cutoff": self.fund_order_cutoff,
             "fund_min_order_dollars": self.fund_min_order_dollars,
             "brokers_enabled": list(self.brokers_enabled),
@@ -641,8 +650,13 @@ def load_settings(env_file: str | os.PathLike[str] | None = ".env") -> Settings:
         long_symbol=(_env("LONG_SYMBOL", "QQQ") or "QQQ").upper(),
         reference_symbols=reference_symbols,
         short_symbol=(_env("SHORT_SYMBOL", "PSQ") or "PSQ").upper(),
-        fund_long_symbol=(_env("FUND_LONG_SYMBOL", "IVNQX") or "IVNQX").upper(),
+        fund_long_symbol=(_env("FUND_LONG_SYMBOL", "OTPIX") or "OTPIX").upper(),
         fund_short_symbol=(_env("FUND_SHORT_SYMBOL", "SOPIX") or "SOPIX").upper(),
+        fund_long_also=tuple(
+            v.strip().upper()
+            for v in (_env("FUND_LONG_ALSO", "IVNQX") or "").split(",")
+            if v.strip()
+        ),
         fund_order_cutoff=_env("FUND_ORDER_CUTOFF", "16:00") or "16:00",
         fund_min_order_dollars=_float("FUND_MIN_ORDER_DOLLARS", 100.0),
         brokers_enabled=brokers,
@@ -758,7 +772,9 @@ def validate_settings(s: Settings) -> None:
         raise ConfigError("LONG_SYMBOL and SHORT_SYMBOL must differ")
     if s.fund_long_symbol == s.fund_short_symbol:
         raise ConfigError("FUND_LONG_SYMBOL and FUND_SHORT_SYMBOL must differ")
-    if set(s.fund_symbols) & set(s.symbols):
+    if s.fund_short_symbol in s.fund_long_also:
+        raise ConfigError("FUND_LONG_ALSO must not contain FUND_SHORT_SYMBOL")
+    if {*s.fund_longs, s.fund_short_symbol} & set(s.symbols):
         raise ConfigError("fund symbols must differ from LONG_SYMBOL/SHORT_SYMBOL")
     if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", s.fund_order_cutoff):
         raise ConfigError("FUND_ORDER_CUTOFF must be HH:MM, e.g. 16:00")
